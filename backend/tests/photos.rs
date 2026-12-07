@@ -50,24 +50,59 @@ async fn device_storage_tracks_record_metadata_only(app: Application) -> laravel
 }
 
 #[laravel::test]
-async fn one_photo_per_day_unless_replacing(app: Application) -> laravel::Result<()> {
+async fn a_day_can_hold_any_number_of_photos(app: Application) -> laravel::Result<()> {
     let _disk = storage::fake("local")?;
     let track = Track::factory().on_server().create().await?;
     let user = owner(&track).await?;
-    let url = format!("/api/v1/tracks/{}/photos", track.id);
 
-    let upload = |replace: &'static str| {
-        app.post(&url)
+    for _ in 0..5 {
+        app.post(format!("/api/v1/tracks/{}/photos", track.id))
             .acting_as(&user)
             .attach("photo", Attachment::fake_image("me.png", 32, 32))
-            .form([("taken_on", "2025-03-14"), ("replace", replace)])
-    };
+            .form([("taken_on", "2025-03-14")])
+            .await
+            .assert_created();
+    }
 
-    upload("false").await.assert_created();
-    upload("false").await.assert_status(409);
-    upload("true").await.assert_created();
+    assert_eq!(track.photos().count().await?, 5);
+    let paths: std::collections::HashSet<_> = track
+        .photos()
+        .get()
+        .await?
+        .into_iter()
+        .map(|photo| photo.blob_path.unwrap())
+        .collect();
+    assert_eq!(paths.len(), 5, "each photo gets its own file");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn retrying_an_upload_with_the_same_id_does_not_duplicate_it(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let track = Track::factory().on_server().create().await?;
+    let user = owner(&track).await?;
+    let id = laravel::str::uuid7().to_string();
+
+    for _ in 0..2 {
+        app.post(format!("/api/v1/tracks/{}/photos", track.id))
+            .acting_as(&user)
+            .attach("photo", Attachment::fake_image("me.png", 32, 32))
+            .form([("taken_on", "2025-03-14"), ("id", id.as_str())])
+            .await
+            .assert_created()
+            .assert_json_path("id", id.as_str());
+    }
 
     assert_eq!(track.photos().count().await?, 1);
+
+    let other = Track::factory().for_(Track::user, &user).on_server().create().await?;
+    app.post(format!("/api/v1/tracks/{}/photos", other.id))
+        .acting_as(&user)
+        .attach("photo", Attachment::fake_image("me.png", 32, 32))
+        .form([("taken_on", "2025-03-14"), ("id", id.as_str())])
+        .await
+        .assert_status(409);
 
     Ok(())
 }
@@ -88,32 +123,42 @@ async fn non_images_are_rejected(app: Application) -> laravel::Result<()> {
 }
 
 #[laravel::test]
-async fn photos_list_in_day_order_with_paging(app: Application) -> laravel::Result<()> {
+async fn photos_page_in_capture_order_across_days(app: Application) -> laravel::Result<()> {
     let track = Track::factory().create().await?;
     let user = owner(&track).await?;
-    for day in ["2025-01-03", "2025-01-01", "2025-01-02"] {
+    for (day, moment) in [
+        ("2025-01-02", "2025-01-02T18:00:00Z"),
+        ("2025-01-01", "2025-01-01T09:00:00Z"),
+        ("2025-01-02", "2025-01-02T07:00:00Z"),
+        ("2025-01-02", "2025-01-02T12:00:00Z"),
+    ] {
         laravel::model::create!(Photo {
             track: &track,
             taken_on: day.parse::<laravel::time::civil::Date>()?,
-            captured_at: laravel::now(),
+            captured_at: moment.parse::<laravel::time::Timestamp>()?,
             source: Source::Camera,
         })
         .await?;
     }
 
-    app.get(format!("/api/v1/tracks/{}/photos?limit=2", track.id))
+    let first = app
+        .get(format!("/api/v1/tracks/{}/photos?limit=2", track.id))
         .acting_as(&user)
-        .await
+        .await;
+    first
         .assert_ok()
         .assert_json_count_at("data", 2)
-        .assert_json_path("data.0.taken_on", "2025-01-01")
-        .assert_json_path("next_after", "2025-01-02");
+        .assert_json_path("data.0.captured_at", "2025-01-01T09:00:00Z")
+        .assert_json_path("data.1.captured_at", "2025-01-02T07:00:00Z");
+    let cursor = first.json()["next_cursor"].as_str().unwrap().to_owned();
 
-    app.get(format!("/api/v1/tracks/{}/photos?after=2025-01-02", track.id))
+    app.get(format!("/api/v1/tracks/{}/photos?limit=2&cursor={cursor}", track.id))
         .acting_as(&user)
         .await
-        .assert_json_count_at("data", 1)
-        .assert_json_path("next_after", json!(null));
+        .assert_json_count_at("data", 2)
+        .assert_json_path("data.0.captured_at", "2025-01-02T12:00:00Z")
+        .assert_json_path("data.1.captured_at", "2025-01-02T18:00:00Z")
+        .assert_json_path("next_cursor", json!(null));
 
     Ok(())
 }

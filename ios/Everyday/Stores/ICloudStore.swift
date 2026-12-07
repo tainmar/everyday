@@ -9,7 +9,7 @@ struct ICloudStore: PhotoStore {
 
     private var database: CKDatabase { CKContainer(identifier: containerID).privateCloudDatabase }
 
-    func save(_ jpeg: Data, track: Track, day: Day) async throws -> String {
+    func save(_ jpeg: Data, photo: UUID, track: Track, day: Day, capturedAt: Date) async throws -> String {
         guard try await CKContainer(identifier: containerID).accountStatus() == .available else {
             throw PhotoStoreError.notAuthorized("iCloud (sign in under Settings)")
         }
@@ -18,11 +18,12 @@ struct ICloudStore: PhotoStore {
         try jpeg.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
 
-        // Deterministic name: re-saving a day overwrites it instead of piling up duplicates...
-        let recordID = CKRecord.ID(recordName: "\(track.id.uuidString)_\(day)")
+        // Named after the photo ID, so a retried save overwrites itself instead of duplicating...
+        let recordID = CKRecord.ID(recordName: photo.uuidString)
         let record = (try? await database.record(for: recordID)) ?? CKRecord(recordType: "DailyPhoto", recordID: recordID)
         record["trackID"] = track.id.uuidString as CKRecordValue
         record["day"] = day.description as CKRecordValue
+        record["capturedAt"] = capturedAt as CKRecordValue
         record["image"] = CKAsset(fileURL: file)
 
         let saved = try await database.save(record)

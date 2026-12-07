@@ -16,7 +16,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.string("note").length(500).nullable();
             table.timestamps();
 
-            table.unique(["track_id", "taken_on"]);
+            table.index(["track_id", "taken_on", "captured_at", "id"]);
         })
         .await
 }

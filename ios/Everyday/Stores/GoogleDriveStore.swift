@@ -9,12 +9,12 @@ import UIKit
 struct GoogleDriveStore: PhotoStore {
     let auth: GoogleAuth
 
-    func save(_ jpeg: Data, track: Track, day: Day) async throws -> String {
+    func save(_ jpeg: Data, photo: UUID, track: Track, day: Day, capturedAt: Date) async throws -> String {
         let token = try await auth.accessToken()
         let folder = try await folderID(path: ["Everyday", track.name], token: token)
 
         let boundary = "everyday-\(UUID().uuidString)"
-        let metadata = try JSONSerialization.data(withJSONObject: ["name": "\(day).jpg", "parents": [folder]])
+        let metadata = try JSONSerialization.data(withJSONObject: ["name": "\(day)_\(photo.uuidString.prefix(8)).jpg", "parents": [folder]])
         var body = Data()
         body.append("--\(boundary)\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n")
         body.append(metadata)

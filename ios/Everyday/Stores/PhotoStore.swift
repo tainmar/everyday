@@ -4,8 +4,9 @@ import Foundation
 /// Durable home for a track's pixels. The server only ever sees images for `everydayCloud`
 /// tracks (and, transiently, agent imports waiting in the inbox).
 protocol PhotoStore: Sendable {
-    /// Saves the image and returns an opaque reference to find it again.
-    func save(_ jpeg: Data, track: Track, day: Day) async throws -> String
+    /// Saves the image and returns an opaque reference to find it again. Named after the photo ID,
+    /// never the day: several photos can share a day.
+    func save(_ jpeg: Data, photo: UUID, track: Track, day: Day, capturedAt: Date) async throws -> String
     func load(_ reference: String) async throws -> Data
     func delete(_ reference: String) async throws
 }
@@ -38,7 +39,7 @@ enum PhotoStores {
 /// Pixels go up with the photo record itself (see `AppModel.capture`), so there is nothing to save
 /// separately; loading follows the short-lived signed URL the API returns.
 struct EverydayCloudStore: PhotoStore {
-    func save(_ jpeg: Data, track: Track, day: Day) async throws -> String { "server" }
+    func save(_ jpeg: Data, photo: UUID, track: Track, day: Day, capturedAt: Date) async throws -> String { "server" }
 
     func load(_ reference: String) async throws -> Data {
         guard let url = URL(string: reference) else { throw PhotoStoreError.notFound }

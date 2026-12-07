@@ -5,7 +5,7 @@ import UIKit
 /// One album per track in the user's Photos library ("Everyday · Rex"). References are PHAsset
 /// local identifiers, which are per-device: on a new phone the app re-matches by album + date.
 struct PhotosLibraryStore: PhotoStore {
-    func save(_ jpeg: Data, track: Track, day: Day) async throws -> String {
+    func save(_ jpeg: Data, photo: UUID, track: Track, day: Day, capturedAt: Date) async throws -> String {
         try await authorize()
         let album = try await album(named: "Everyday · \(track.name)")
         var identifier: String?
@@ -13,7 +13,7 @@ struct PhotosLibraryStore: PhotoStore {
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
             request.addResource(with: .photo, data: jpeg, options: nil)
-            request.creationDate = day.date(atMinute: 12 * 60, in: track.timeZone)
+            request.creationDate = capturedAt
             identifier = request.placeholderForCreatedAsset?.localIdentifier
             if let placeholder = request.placeholderForCreatedAsset {
                 PHAssetCollectionChangeRequest(for: album)?.addAssets([placeholder] as NSArray)

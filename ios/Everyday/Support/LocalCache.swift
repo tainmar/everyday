@@ -15,27 +15,28 @@ actor LocalCache {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
 
-    func url(track: UUID, day: Day) -> URL {
-        root.appendingPathComponent(track.uuidString, isDirectory: true).appendingPathComponent("\(day).jpg")
+    /// Keyed by photo ID: a day can hold any number of photos.
+    func url(photo: UUID, track: UUID) -> URL {
+        root.appendingPathComponent(track.uuidString, isDirectory: true).appendingPathComponent("\(photo.uuidString).jpg")
     }
 
-    func contains(track: UUID, day: Day) -> Bool {
-        FileManager.default.fileExists(atPath: url(track: track, day: day).path)
+    func contains(photo: UUID, track: UUID) -> Bool {
+        FileManager.default.fileExists(atPath: url(photo: photo, track: track).path)
     }
 
-    func store(_ data: Data, track: UUID, day: Day) throws {
-        let target = url(track: track, day: day)
+    func store(_ data: Data, photo: UUID, track: UUID) throws {
+        let target = url(photo: photo, track: track)
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         let downsized = UIImage(data: data).flatMap { Self.downsize($0).jpegData(compressionQuality: 0.85) } ?? data
         try downsized.write(to: target, options: .atomic)
     }
 
-    func image(track: UUID, day: Day) -> UIImage? {
-        UIImage(contentsOfFile: url(track: track, day: day).path)
+    func image(photo: UUID, track: UUID) -> UIImage? {
+        UIImage(contentsOfFile: url(photo: photo, track: track).path)
     }
 
-    func remove(track: UUID, day: Day) {
-        try? FileManager.default.removeItem(at: url(track: track, day: day))
+    func remove(photo: UUID, track: UUID) {
+        try? FileManager.default.removeItem(at: url(photo: photo, track: track))
     }
 
     func removeAll(track: UUID) {

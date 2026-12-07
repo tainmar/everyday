@@ -17,7 +17,7 @@ struct TrackDetailView: View {
             VStack(alignment: .leading, spacing: 20) {
                 HStack(spacing: 12) {
                     Button { capturing = true } label: {
-                        Label(model.photo(in: track, on: model.today(for: track)) == nil ? "Take today's photo" : "Retake today",
+                        Label(model.hasPhoto(in: track, on: model.today(for: track)) ? "Take another" : "Take today's photo",
                               systemImage: "camera.fill")
                             .frame(maxWidth: .infinity)
                     }
@@ -30,7 +30,7 @@ struct TrackDetailView: View {
                     .disabled(photos.isEmpty)
                 }
 
-                Text("\(photos.count) days · since \(photos.first?.takenOn.description ?? "today")")
+                Text("\(photos.count) photos · \(Playback.dayCount(photos)) days · since \(photos.first?.takenOn.description ?? "today")")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
 
@@ -83,25 +83,26 @@ private struct Thumbnail: View {
     }
 }
 
-/// Backfills days from the user's library, dated by each asset's capture date in the track's zone.
-/// Days that already have a photo are skipped rather than overwritten.
+/// Backfills from the user's library, dated by each asset's capture date in the track's zone. Every
+/// picked photo is added, even several from one day; only re-picking the exact same shot
+/// (same capture instant) is skipped.
 enum LibraryImporter {
     @MainActor
     static func `import`(_ items: [PhotosPickerItem], into track: Track, model: AppModel) async {
-        var taken = Set((model.photos[track.id] ?? []).map(\.takenOn))
+        var taken = Set((model.photos[track.id] ?? []).map { $0.capturedAt.timeIntervalSince1970.rounded() })
         for item in items {
             guard let identifier = item.itemIdentifier,
                   let asset = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject,
                   let created = asset.creationDate
             else { continue }
-            let day = Day(created, in: track.timeZone)
-            guard !taken.contains(day),
+            let instant = created.timeIntervalSince1970.rounded()
+            guard !taken.contains(instant),
                   let data = try? await item.loadTransferable(type: Data.self),
                   let image = UIImage(data: data)
             else { continue }
 
-            await model.capture(image, for: track, on: day, source: .library, capturedAt: created)
-            taken.insert(day)
+            await model.capture(image, for: track, on: Day(created, in: track.timeZone), source: .library, capturedAt: created)
+            taken.insert(instant)
         }
     }
 }

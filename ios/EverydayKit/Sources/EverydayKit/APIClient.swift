@@ -19,7 +19,8 @@ public struct Session: Codable, Sendable {
 
 public struct PhotoPage: Codable, Sendable {
     public let data: [Photo]
-    public let nextAfter: Day?
+    /// Opaque cursor for the next page; nil on the last one.
+    public let nextCursor: String?
 }
 
 public struct Inbox: Codable, Sendable {
@@ -81,9 +82,9 @@ public final class APIClient: @unchecked Sendable {
 
     // MARK: Photos
 
-    public func photos(in track: UUID, after: Day? = nil, changedSince: Date? = nil, limit: Int = 500) async throws -> PhotoPage {
+    public func photos(in track: UUID, cursor: String? = nil, changedSince: Date? = nil, limit: Int = 500) async throws -> PhotoPage {
         var query = [URLQueryItem(name: "limit", value: String(limit))]
-        if let after { query.append(URLQueryItem(name: "after", value: after.description)) }
+        if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
         if let changedSince {
             query.append(URLQueryItem(name: "changed_since", value: Self.isoFormatter.string(from: changedSince)))
         }
@@ -93,17 +94,18 @@ public final class APIClient: @unchecked Sendable {
     /// Every photo of a track, following pagination.
     public func allPhotos(in track: UUID, changedSince: Date? = nil) async throws -> [Photo] {
         var all: [Photo] = []
-        var after: Day?
+        var cursor: String?
         repeat {
-            let page = try await photos(in: track, after: after, changedSince: changedSince)
+            let page = try await photos(in: track, cursor: cursor, changedSince: changedSince)
             all += page.data
-            after = page.nextAfter
-        } while after != nil
+            cursor = page.nextCursor
+        } while cursor != nil
         return all
     }
 
-    /// Records a photo. Pass `jpeg` for Everyday Cloud tracks; omit it when the pixels live in the
-    /// user's own storage and only `deviceRef` points at them.
+    /// Records a photo. A day can hold any number of them; resending the same `id` is a no-op, which
+    /// makes retries safe. Pass `jpeg` for Everyday Cloud tracks; omit it when the pixels live in
+    /// the user's own storage and only `deviceRef` points at them.
     public func createPhoto(
         id: UUID,
         track: UUID,
@@ -111,8 +113,7 @@ public final class APIClient: @unchecked Sendable {
         capturedAt: Date,
         source: PhotoSource,
         jpeg: Data?,
-        deviceRef: String?,
-        replace: Bool
+        deviceRef: String?
     ) async throws -> Photo {
         let path = "tracks/\(track.uuidString.lowercased())/photos"
         var fields: [String: String] = [
@@ -120,7 +121,6 @@ public final class APIClient: @unchecked Sendable {
             "taken_on": takenOn.description,
             "captured_at": Self.isoFormatter.string(from: capturedAt),
             "source": source.rawValue,
-            "replace": replace ? "true" : "false",
         ]
         if let deviceRef { fields["device_ref"] = deviceRef }
 

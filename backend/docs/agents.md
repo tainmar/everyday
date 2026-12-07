@@ -20,24 +20,23 @@ POST /api/v1/tracks
 {"name": "Rex", "subject": "pet"}          # subject: person | pet | other
 ```
 
-## 2. Upload one photo per day
+## 2. Upload photos
 
 ```
 POST /api/v1/tracks/{track_id}/photos      (multipart/form-data)
   photo     = <file>          JPEG, PNG, WebP or HEIC, max 20 MB
   taken_on  = 2016-05-01      the calendar day the photo represents (required)
   captured_at = 2016-05-01T08:14:00Z   optional exact moment (from EXIF DateTimeOriginal)
-  id        = <uuid>          optional; makes retries idempotent
-  replace   = true            optional; overwrite an existing photo for that day
+  id        = <uuid>          optional but recommended; makes retries idempotent
 ```
 
-- A track holds **one photo per day**. A second upload for the same day returns
-  `409 Conflict` unless you send `replace=true`. Ask the user before replacing.
-- Take `taken_on` from EXIF `DateTimeOriginal` in the photo's local time, not from
-  file modification dates. If several candidates exist for one day, pick the one
-  where the face is most frontal and centered, or ask.
-- Send a client-generated UUID as `id` so a retried upload after a network error
-  doesn't create a duplicate.
+- A day can hold **any number of photos**: upload every one that belongs to the track.
+  Always send `captured_at` so photos of the same day play back in the right order.
+- Take `taken_on` and `captured_at` from EXIF `DateTimeOriginal` in the photo's local time,
+  not from file modification dates.
+- Send a client-generated UUID as `id`. Retrying with the same `id` returns the stored photo
+  instead of creating a duplicate, so derive it from the source file (e.g. a UUIDv5 of its path
+  or hash) to make a re-run of the whole import safe.
 - You do not need to crop or align faces: the app detects landmarks and aligns
   every frame at playback.
 
@@ -53,8 +52,8 @@ curl -X POST "$BASE/tracks/$TRACK/photos" \
 GET /api/v1/tracks/{track_id}/photos?from=2016-01-01&to=2016-12-31&limit=500
 ```
 
-Returns `{"data": [...], "next_after": "2016-12-30" | null}`. Pass `after=<next_after>` for the next page.
-Use it to skip days that already have a photo before uploading.
+Returns `{"data": [...], "next_cursor": "..." | null}`, ordered by day then `captured_at`.
+Pass `cursor=<next_cursor>` for the next page.
 
 ## Limits
 

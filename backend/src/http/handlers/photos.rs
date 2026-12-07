@@ -11,8 +11,6 @@ use crate::http::guards::current_token_kind;
 use crate::http::handlers::tracks::authorize;
 use crate::models::{Alignment, Photo, Source, TokenKind, Track, User};
 
-const MAX_PAGE: usize = 500;
-
 #[laravel::query]
 pub struct PhotoFilters {
     pub from: Option<Date>,
@@ -21,8 +19,7 @@ pub struct PhotoFilters {
     pub changed_since: Option<Timestamp>,
     #[default = 200]
     #[validate(between(1, 500))]
-    pub limit: usize,
-    pub after: Option<Date>,
+    pub limit: u64,
 }
 
 /// Multipart for uploads; the iOS app may also send JSON without `photo` to record a capture whose
@@ -41,8 +38,6 @@ pub struct NewPhoto {
     pub device_ref: Option<String>,
     #[validate(max_length(500))]
     pub note: Option<String>,
-    #[serde(default)]
-    pub replace: bool,
 }
 
 #[laravel::input(fills = Photo)]
@@ -67,14 +62,14 @@ pub struct PhotoResource {
 #[derive(Serialize)]
 pub struct PhotoPage {
     pub data: Vec<PhotoResource>,
-    /// Pass back as `after` to fetch the next page; null on the last page...
-    pub next_after: Option<Date>,
+    /// Opaque; pass back as `cursor` for the next page. Null on the last page...
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error, laravel::errors::Status)]
-#[error("A photo already exists for this day. Send replace=true to overwrite it.")]
+#[error("This photo ID is already used by another track.")]
 #[status(409)]
-pub struct DayAlreadyTaken;
+pub struct PhotoIdTaken;
 
 pub async fn index(
     Authenticated(user): Authenticated<User>,
@@ -83,32 +78,30 @@ pub async fn index(
 ) -> laravel::Result<Json<PhotoPage>> {
     authorize(&user, &track).await?;
 
-    let mut query = track.photos().order_by(Photo::taken_on);
+    // A day can hold any number of photos, so the cursor walks (day, moment, id), never the day alone...
+    let mut query = track
+        .photos()
+        .order_by(Photo::taken_on)
+        .order_by(Photo::captured_at)
+        .order_by(Photo::id);
     if let Some(from) = filters.from {
         query = query.filter(Photo::taken_on.ge(from));
     }
     if let Some(to) = filters.to {
         query = query.filter(Photo::taken_on.le(to));
     }
-    if let Some(after) = filters.after {
-        query = query.filter(Photo::taken_on.gt(after));
-    }
     if let Some(since) = filters.changed_since {
         query = query.filter(Photo::updated_at.ge(since));
     }
 
-    let limit = filters.limit.min(MAX_PAGE);
-    let mut photos = query.limit(limit as u64 + 1).get().await?;
-    let has_more = photos.len() > limit;
-    photos.truncate(limit);
-
-    let next_after = has_more.then(|| photos.last().map(|p| p.taken_on)).flatten();
-    let mut data = Vec::with_capacity(photos.len());
-    for photo in photos {
+    let page = query.cursor_paginate(filters.limit).await?;
+    let next_cursor = page.next_cursor();
+    let mut data = Vec::new();
+    for photo in page.into_items() {
         data.push(resource(photo).await?);
     }
 
-    Ok(Json(PhotoPage { data, next_after }))
+    Ok(Json(PhotoPage { data, next_cursor }))
 }
 
 pub async fn store(
@@ -126,20 +119,14 @@ pub async fn store(
         laravel::abort!(422, "The taken on date can't be in the future.");
     }
 
-    let existing = track
-        .photos()
-        .filter(Photo::taken_on.eq(input.taken_on))
-        .first()
-        .await?;
-    if let Some(existing) = existing {
-        if existing.id == input.id.unwrap_or_default() && !input.replace {
-            return Ok(Created(resource(existing).await?));
+    // Retries after a dropped connection resend the same client ID: answer with what's stored...
+    if let Some(id) = input.id
+        && let Some(existing) = Photo::find(id).await?
+    {
+        if existing.track_id != track.id {
+            return Err(PhotoIdTaken.into());
         }
-        if !input.replace {
-            return Err(DayAlreadyTaken.into());
-        }
-        delete_blob(&existing).await?;
-        existing.delete().await?;
+        return Ok(Created(resource(existing).await?));
     }
 
     let id = input.id.unwrap_or_else(laravel::str::uuid7);

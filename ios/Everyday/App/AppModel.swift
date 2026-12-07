@@ -68,7 +68,7 @@ final class AppModel {
             self.user = try await self.api.me()
             self.tracks = try await self.api.tracks()
             for track in self.tracks {
-                self.photos[track.id] = try await self.api.allPhotos(in: track.id).sorted { $0.takenOn < $1.takenOn }
+                self.photos[track.id] = Playback.ordered(try await self.api.allPhotos(in: track.id))
             }
             try await self.drainInbox()
             await self.rescheduleReminders()
@@ -83,9 +83,10 @@ final class AppModel {
             for photo in inbox.data {
                 guard let track = tracks.first(where: { $0.id == photo.trackId }), let url = photo.downloadUrl else { continue }
                 let (data, _) = try await URLSession.shared.data(from: url)
-                let reference = try await PhotoStores.store(for: track.storage, api: api).save(data, track: track, day: photo.takenOn)
+                let reference = try await PhotoStores.store(for: track.storage, api: api)
+                    .save(data, photo: photo.id, track: track, day: photo.takenOn, capturedAt: photo.capturedAt)
                 var updated = try await api.releaseServerCopy(photo: photo.id, track: track.id, deviceRef: reference)
-                try await LocalCache.shared.store(data, track: track.id, day: photo.takenOn)
+                try await LocalCache.shared.store(data, photo: photo.id, track: track.id)
                 if updated.alignment == nil, let image = UIImage(data: data),
                    let alignment = await LandmarkDetector.detect(in: image, subject: track.subject) {
                     updated = try await api.updateAlignment(alignment, photo: photo.id, track: track.id)
@@ -130,26 +131,32 @@ final class AppModel {
 
     // MARK: Photos
 
-    func photo(in track: Track, on day: Day) -> Photo? {
-        photos[track.id]?.first { $0.takenOn == day }
+    /// Every photo of that day, in capture order. A day can hold any number of them.
+    func photos(in track: Track, on day: Day) -> [Photo] {
+        (photos[track.id] ?? []).filter { $0.takenOn == day }
+    }
+
+    func hasPhoto(in track: Track, on day: Day) -> Bool {
+        photos[track.id]?.contains { $0.takenOn == day } ?? false
     }
 
     func today(for track: Track) -> Day {
         Day(Date(), in: track.timeZone)
     }
 
-    /// Stores the pixels where the track wants them, records the day on the server, caches a
-    /// playback copy and computes alignment. Network failures park the capture in the outbox.
-    func capture(_ image: UIImage, for track: Track, on day: Day, source: PhotoSource, capturedAt: Date = Date()) async {
+    /// Adds a photo to the day (never replaces one), stores the pixels where the track wants them,
+    /// records it on the server, caches a playback copy and computes alignment. Network failures
+    /// park the capture in the outbox; its client-generated ID makes the later retry idempotent.
+    func capture(_ image: UIImage, for track: Track, on day: Day, source: PhotoSource, capturedAt: Date = Date(), id: UUID = UUID()) async {
         guard let jpeg = image.jpegData(compressionQuality: 0.9) else { return }
-        let id = photo(in: track, on: day)?.id ?? UUID()
 
         await run {
-            try await LocalCache.shared.store(jpeg, track: track.id, day: day)
+            try await LocalCache.shared.store(jpeg, photo: id, track: track.id)
             NotificationScheduler.cancel(track: track.id, day: day)
 
             let isCloud = track.storage == .everydayCloud
-            let reference = isCloud ? nil : try await PhotoStores.store(for: track.storage, api: self.api).save(jpeg, track: track, day: day)
+            let reference = isCloud ? nil : try await PhotoStores.store(for: track.storage, api: self.api)
+                .save(jpeg, photo: id, track: track, day: day, capturedAt: capturedAt)
             let pending = PendingCapture(
                 id: id, track: track.id, day: day, capturedAt: capturedAt, source: source,
                 jpeg: isCloud ? jpeg : nil, deviceRef: reference
@@ -183,27 +190,27 @@ final class AppModel {
             }
             try await self.api.deletePhoto(photo.id, track: track.id)
             self.photos[track.id]?.removeAll { $0.id == photo.id }
-            await LocalCache.shared.remove(track: track.id, day: photo.takenOn)
+            await LocalCache.shared.remove(photo: photo.id, track: track.id)
         }
     }
 
     /// The playback copy of a frame, fetched from the track's storage on first use.
     func frame(for photo: Photo, in track: Track) async -> UIImage? {
-        if let cached = await LocalCache.shared.image(track: track.id, day: photo.takenOn) { return cached }
+        if let cached = await LocalCache.shared.image(photo: photo.id, track: track.id) { return cached }
 
         let store = PhotoStores.store(for: track.storage, api: api)
         let reference = track.storage == .everydayCloud ? photo.downloadUrl?.absoluteString : photo.deviceRef
         guard let reference, let data = try? await store.load(reference) else { return nil }
 
-        try? await LocalCache.shared.store(data, track: track.id, day: photo.takenOn)
-        return await LocalCache.shared.image(track: track.id, day: photo.takenOn)
+        try? await LocalCache.shared.store(data, photo: photo.id, track: track.id)
+        return await LocalCache.shared.image(photo: photo.id, track: track.id)
     }
 
     private func replace(_ photo: Photo) {
         var list = photos[photo.trackId] ?? []
-        list.removeAll { $0.id == photo.id || $0.takenOn == photo.takenOn }
+        list.removeAll { $0.id == photo.id }
         list.append(photo)
-        photos[photo.trackId] = list.sorted { $0.takenOn < $1.takenOn }
+        photos[photo.trackId] = Playback.ordered(list)
     }
 
     // MARK: Plumbing
@@ -233,7 +240,7 @@ struct PendingCapture: Codable {
     func send(api: APIClient) async throws -> Photo {
         try await api.createPhoto(
             id: id, track: track, takenOn: day, capturedAt: capturedAt, source: source,
-            jpeg: jpeg, deviceRef: deviceRef, replace: true
+            jpeg: jpeg, deviceRef: deviceRef
         )
     }
 }
@@ -243,7 +250,7 @@ actor Outbox {
         .appendingPathComponent("outbox.json")
 
     func park(_ capture: PendingCapture) {
-        var pending = load().filter { !($0.track == capture.track && $0.day == capture.day) }
+        var pending = load().filter { $0.id != capture.id }
         pending.append(capture)
         save(pending)
     }

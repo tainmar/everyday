@@ -50,7 +50,7 @@ private struct TrackRow: View {
 
     var body: some View {
         let photos = model.photos[track.id] ?? []
-        let takenToday = model.photo(in: track, on: model.today(for: track)) != nil
+        let takenToday = model.hasPhoto(in: track, on: model.today(for: track))
 
         HStack(spacing: 12) {
             Group {
@@ -65,7 +65,7 @@ private struct TrackRow: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(track.name).font(.headline)
-                Text("\(photos.count) days").font(.subheadline).foregroundStyle(.secondary)
+                Text("\(photos.count) photos · \(Playback.dayCount(photos)) days").font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer()
             Image(systemName: takenToday ? "checkmark.circle.fill" : "circle.dashed")

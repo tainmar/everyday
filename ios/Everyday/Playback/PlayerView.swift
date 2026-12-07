@@ -13,12 +13,15 @@ struct PlayerView: View {
     @State private var exportURL: URL?
     @State private var exportProgress: Double?
     @State private var frames = FrameCache()
+    @State private var mode = PlaybackMode.everyPhoto
 
     /// Live preview renders small; export renders full size, one frame at a time.
     private let previewCanvas = CGSize(width: 540, height: 720)
     private let exportCanvas = CGSize(width: 1080, height: 1440)
 
-    private var photos: [Photo] { model.photos[track.id] ?? [] }
+    private var all: [Photo] { model.photos[track.id] ?? [] }
+    private var photos: [Photo] { Playback.frames(all, mode: mode) }
+    private var hasSeveralPerDay: Bool { Playback.dayCount(all) < all.count }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -28,7 +31,7 @@ struct PlayerView: View {
                     Image(uiImage: current).resizable().scaledToFit()
                 }
                 if photos.indices.contains(index) {
-                    Text(photos[index].takenOn.description)
+                    Text(label(for: photos[index]))
                         .font(.caption.monospacedDigit())
                         .padding(6)
                         .background(.ultraThinMaterial, in: Capsule())
@@ -55,6 +58,14 @@ struct PlayerView: View {
                 Stepper("", value: $fps, in: 2...60, step: 2).labelsHidden()
             }
 
+            if hasSeveralPerDay {
+                Picker("Frames", selection: $mode) {
+                    Text("Every photo").tag(PlaybackMode.everyPhoto)
+                    Text("One per day").tag(PlaybackMode.onePerDay)
+                }
+                .pickerStyle(.segmented)
+            }
+
             Toggle("Align faces", isOn: $aligned)
 
             HStack {
@@ -68,9 +79,18 @@ struct PlayerView: View {
         }
         .padding()
         .navigationTitle(track.name)
-        .task(id: FrameKey(index: index, aligned: aligned)) { await show(index) }
+        .task(id: FrameKey(index: index, aligned: aligned, mode: mode)) { await show(index) }
         .task(id: isPlaying) { await play() }
         .onChange(of: aligned) { _, _ in frames = FrameCache() }
+        .onChange(of: mode) { _, _ in
+            frames = FrameCache()
+            index = 0
+        }
+    }
+
+    private func label(for photo: Photo) -> String {
+        guard hasSeveralPerDay, mode == .everyPhoto else { return photo.takenOn.description }
+        return "\(photo.takenOn) \(photo.capturedAt.formatted(date: .omitted, time: .shortened))"
     }
 
     private func show(_ index: Int) async {
@@ -114,6 +134,7 @@ struct PlayerView: View {
 private struct FrameKey: Equatable {
     let index: Int
     let aligned: Bool
+    let mode: PlaybackMode
 }
 
 /// Bounded: NSCache evicts under memory pressure, and the cost limit caps it at ~150 preview frames.
