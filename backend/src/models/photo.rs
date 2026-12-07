@@ -25,6 +25,7 @@ pub struct Point {
 }
 
 /// Landmarks found on-device (Vision), normalized to the original image with a top-left origin.
+/// `left_eye` is the eye on the image's left side, whichever eye of the subject that is.
 /// Playback derives a similarity transform from them, so the original pixels are never rewritten...
 #[laravel::input]
 #[derive(Clone, Debug, PartialEq, Serialize, db::Json)]

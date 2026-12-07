@@ -1,0 +1,24 @@
+name: EverydayKit
+
+on:
+    push:
+        branches: [main]
+        paths: ['ios/EverydayKit/**', '.github/workflows/ios.yml']
+    pull_request:
+        paths: ['ios/EverydayKit/**', '.github/workflows/ios.yml']
+
+permissions:
+    contents: read
+
+jobs:
+    # The shared logic is platform-free on purpose, so it's tested on Linux on every push.
+    # The app target itself needs macOS + Xcode (not wired up here yet).
+    swift:
+        runs-on: ubuntu-latest
+        container: swift:6.4
+        defaults:
+            run:
+                working-directory: ios/EverydayKit
+        steps:
+            - uses: actions/checkout@v7
+            - run: swift test

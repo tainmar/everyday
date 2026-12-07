@@ -1,0 +1,272 @@
+import EverydayKit
+import Observation
+import UIKit
+
+@MainActor
+@Observable
+final class AppModel {
+    private(set) var user: User?
+    private(set) var tracks: [Track] = []
+    private(set) var photos: [UUID: [Photo]] = [:]
+    private(set) var isSyncing = false
+    var lastError: String?
+
+    let api: APIClient
+    private let outbox = Outbox()
+
+    var isSignedIn: Bool { api.token != nil }
+
+    init() {
+        api = APIClient(baseURL: Config.apiURL, token: Keychain.get("api.token"))
+    }
+
+    // MARK: Session
+
+    func signIn(identityToken: String, name: String?) async {
+        await run {
+            let session = try await self.api.signInWithApple(
+                identityToken: identityToken, name: name, deviceName: UIDevice.current.name
+            )
+            self.api.token = session.token
+            Keychain.set(session.token, for: "api.token")
+            self.user = session.user
+            _ = await NotificationScheduler.requestPermission()
+            await self.sync()
+        }
+    }
+
+    func signOut() async {
+        try? await api.signOut()
+        forgetSession()
+    }
+
+    func deleteAccount() async {
+        await run {
+            try await self.api.deleteAccount()
+            for track in self.tracks { await LocalCache.shared.removeAll(track: track.id) }
+            self.forgetSession()
+        }
+    }
+
+    private func forgetSession() {
+        api.token = nil
+        Keychain.set(nil, for: "api.token")
+        user = nil
+        tracks = []
+        photos = [:]
+    }
+
+    // MARK: Sync
+
+    func sync() async {
+        guard isSignedIn, !isSyncing else { return }
+        isSyncing = true
+        defer { isSyncing = false }
+
+        await run {
+            await self.outbox.flush(api: self.api)
+            self.user = try await self.api.me()
+            self.tracks = try await self.api.tracks()
+            for track in self.tracks {
+                self.photos[track.id] = try await self.api.allPhotos(in: track.id).sorted { $0.takenOn < $1.takenOn }
+            }
+            try await self.drainInbox()
+            await self.rescheduleReminders()
+        }
+    }
+
+    /// Agent imports for Photos/iCloud/Drive tracks wait on the server until a device moves them
+    /// into the track's own storage; only then is the server copy deleted.
+    private func drainInbox() async throws {
+        var inbox = try await api.inbox()
+        while !inbox.data.isEmpty {
+            for photo in inbox.data {
+                guard let track = tracks.first(where: { $0.id == photo.trackId }), let url = photo.downloadUrl else { continue }
+                let (data, _) = try await URLSession.shared.data(from: url)
+                let reference = try await PhotoStores.store(for: track.storage, api: api).save(data, track: track, day: photo.takenOn)
+                var updated = try await api.releaseServerCopy(photo: photo.id, track: track.id, deviceRef: reference)
+                try await LocalCache.shared.store(data, track: track.id, day: photo.takenOn)
+                if updated.alignment == nil, let image = UIImage(data: data),
+                   let alignment = await LandmarkDetector.detect(in: image, subject: track.subject) {
+                    updated = try await api.updateAlignment(alignment, photo: photo.id, track: track.id)
+                }
+                replace(updated)
+            }
+            inbox = try await api.inbox()
+        }
+    }
+
+    func rescheduleReminders() async {
+        let taken = photos.mapValues { Set($0.map(\.takenOn)) }
+        await NotificationScheduler.reschedule(tracks: tracks, takenDays: taken)
+    }
+
+    // MARK: Tracks
+
+    func save(_ track: Track) async {
+        await run {
+            let saved = self.tracks.contains(where: { $0.id == track.id })
+                ? try await self.api.updateTrack(track)
+                : try await self.api.createTrack(track)
+            if let index = self.tracks.firstIndex(where: { $0.id == saved.id }) {
+                self.tracks[index] = saved
+            } else {
+                self.tracks.append(saved)
+                self.photos[saved.id] = []
+            }
+            await self.rescheduleReminders()
+        }
+    }
+
+    func delete(_ track: Track) async {
+        await run {
+            try await self.api.deleteTrack(track.id)
+            self.tracks.removeAll { $0.id == track.id }
+            self.photos[track.id] = nil
+            await LocalCache.shared.removeAll(track: track.id)
+            await self.rescheduleReminders()
+        }
+    }
+
+    // MARK: Photos
+
+    func photo(in track: Track, on day: Day) -> Photo? {
+        photos[track.id]?.first { $0.takenOn == day }
+    }
+
+    func today(for track: Track) -> Day {
+        Day(Date(), in: track.timeZone)
+    }
+
+    /// Stores the pixels where the track wants them, records the day on the server, caches a
+    /// playback copy and computes alignment. Network failures park the capture in the outbox.
+    func capture(_ image: UIImage, for track: Track, on day: Day, source: PhotoSource, capturedAt: Date = Date()) async {
+        guard let jpeg = image.jpegData(compressionQuality: 0.9) else { return }
+        let id = photo(in: track, on: day)?.id ?? UUID()
+
+        await run {
+            try await LocalCache.shared.store(jpeg, track: track.id, day: day)
+            NotificationScheduler.cancel(track: track.id, day: day)
+
+            let isCloud = track.storage == .everydayCloud
+            let reference = isCloud ? nil : try await PhotoStores.store(for: track.storage, api: self.api).save(jpeg, track: track, day: day)
+            let pending = PendingCapture(
+                id: id, track: track.id, day: day, capturedAt: capturedAt, source: source,
+                jpeg: isCloud ? jpeg : nil, deviceRef: reference
+            )
+
+            do {
+                var saved = try await pending.send(api: self.api)
+                self.replace(saved)
+                if let alignment = await LandmarkDetector.detect(in: image, subject: track.subject) {
+                    saved = try await self.api.updateAlignment(alignment, photo: saved.id, track: track.id)
+                    self.replace(saved)
+                }
+            } catch let error as URLError {
+                await self.outbox.park(pending)
+                throw error
+            }
+        }
+    }
+
+    func setAlignment(_ alignment: Alignment?, for photo: Photo) async {
+        await run {
+            let updated = try await self.api.updateAlignment(alignment, photo: photo.id, track: photo.trackId)
+            self.replace(updated)
+        }
+    }
+
+    func delete(_ photo: Photo, in track: Track) async {
+        await run {
+            if let reference = photo.deviceRef, track.storage != .everydayCloud {
+                try? await PhotoStores.store(for: track.storage, api: self.api).delete(reference)
+            }
+            try await self.api.deletePhoto(photo.id, track: track.id)
+            self.photos[track.id]?.removeAll { $0.id == photo.id }
+            await LocalCache.shared.remove(track: track.id, day: photo.takenOn)
+        }
+    }
+
+    /// The playback copy of a frame, fetched from the track's storage on first use.
+    func frame(for photo: Photo, in track: Track) async -> UIImage? {
+        if let cached = await LocalCache.shared.image(track: track.id, day: photo.takenOn) { return cached }
+
+        let store = PhotoStores.store(for: track.storage, api: api)
+        let reference = track.storage == .everydayCloud ? photo.downloadUrl?.absoluteString : photo.deviceRef
+        guard let reference, let data = try? await store.load(reference) else { return nil }
+
+        try? await LocalCache.shared.store(data, track: track.id, day: photo.takenOn)
+        return await LocalCache.shared.image(track: track.id, day: photo.takenOn)
+    }
+
+    private func replace(_ photo: Photo) {
+        var list = photos[photo.trackId] ?? []
+        list.removeAll { $0.id == photo.id || $0.takenOn == photo.takenOn }
+        list.append(photo)
+        photos[photo.trackId] = list.sorted { $0.takenOn < $1.takenOn }
+    }
+
+    // MARK: Plumbing
+
+    private func run(_ work: @escaping () async throws -> Void) async {
+        do {
+            try await work()
+        } catch let error as APIError where error.isUnauthorized {
+            forgetSession()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+}
+
+/// A capture the server hasn't acknowledged yet. The pixels are already safe in the local cache
+/// (and in the track's storage, for non-cloud tracks).
+struct PendingCapture: Codable {
+    let id: UUID
+    let track: UUID
+    let day: Day
+    let capturedAt: Date
+    let source: PhotoSource
+    let jpeg: Data?
+    let deviceRef: String?
+
+    func send(api: APIClient) async throws -> Photo {
+        try await api.createPhoto(
+            id: id, track: track, takenOn: day, capturedAt: capturedAt, source: source,
+            jpeg: jpeg, deviceRef: deviceRef, replace: true
+        )
+    }
+}
+
+actor Outbox {
+    private let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("outbox.json")
+
+    func park(_ capture: PendingCapture) {
+        var pending = load().filter { !($0.track == capture.track && $0.day == capture.day) }
+        pending.append(capture)
+        save(pending)
+    }
+
+    func flush(api: APIClient) async {
+        var remaining: [PendingCapture] = []
+        for capture in load() {
+            do {
+                _ = try await capture.send(api: api)
+            } catch is URLError {
+                remaining.append(capture)
+            } catch {
+                // The server rejected it for good (track deleted, etc.); keep the local copy only...
+            }
+        }
+        save(remaining)
+    }
+
+    private func load() -> [PendingCapture] {
+        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([PendingCapture].self, from: $0) } ?? []
+    }
+
+    private func save(_ pending: [PendingCapture]) {
+        try? JSONEncoder().encode(pending).write(to: file, options: .atomic)
+    }
+}
