@@ -1,0 +1,83 @@
+use laravel::db;
+use laravel::model::{BelongsTo, Faker, IntoCreate, create, factory, model};
+use laravel::prelude::*;
+use laravel::str::Uuid;
+use laravel::time::{Timestamp, civil::Date};
+use serde::{Deserialize, Serialize};
+
+use crate::models::Track;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    Camera,
+    Library,
+    Api,
+}
+
+#[laravel::input]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Point {
+    #[validate(between(0.0, 1.0))]
+    pub x: f64,
+    #[validate(between(0.0, 1.0))]
+    pub y: f64,
+}
+
+/// Landmarks found on-device (Vision), normalized to the original image with a top-left origin.
+/// Playback derives a similarity transform from them, so the original pixels are never rewritten...
+#[laravel::input]
+#[derive(Clone, Debug, PartialEq, Serialize, db::Json)]
+pub struct Alignment {
+    pub left_eye: Point,
+    pub right_eye: Point,
+    pub mouth: Option<Point>,
+    #[validate(between(0.0, 1.0))]
+    pub confidence: f64,
+    #[validate(max_length(32))]
+    pub detector: String,
+    /// Set when the user nudged the result by hand, so re-detection never overwrites it...
+    #[serde(default)]
+    pub manual: bool,
+}
+
+#[model]
+pub struct Photo {
+    pub id: Uuid,
+    pub track_id: Uuid,
+    pub taken_on: Date,
+    pub captured_at: Timestamp,
+    pub source: Source,
+    #[serde(skip)]
+    pub blob_path: Option<String>,
+    pub content_type: Option<String>,
+    pub byte_size: Option<i64>,
+    pub device_ref: Option<String>,
+    pub alignment: Option<Alignment>,
+    pub note: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[belongs_to]
+    pub track: BelongsTo<Track>,
+}
+
+impl Photo {
+    pub fn has_blob(&self) -> bool {
+        self.blob_path.is_some()
+    }
+}
+
+#[factory(Photo)]
+pub struct PhotoFactory;
+
+impl PhotoFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<Photo> {
+        create!(Photo {
+            track: Track::factory(),
+            taken_on: fake.past_date(8.years()),
+            captured_at: laravel::now(),
+            source: Source::Camera,
+        })
+    }
+}
