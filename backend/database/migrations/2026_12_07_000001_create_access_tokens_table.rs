@@ -10,6 +10,9 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.string("token_hash").length(64).unique();
             table.string("hint").length(16);
             table.timestamp("last_used_at").nullable();
+            // Apple push token of the device this session belongs to; signing out drops it with the row...
+            table.string("apns_token").length(200).nullable().index();
+            table.boolean("apns_sandbox").default(false);
             table.timestamps();
 
             table.index(["user_id", "kind"]);

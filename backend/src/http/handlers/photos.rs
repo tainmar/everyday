@@ -9,7 +9,8 @@ use serde::Serialize;
 
 use crate::http::guards::current_token_kind;
 use crate::http::handlers::tracks::authorize;
-use crate::models::{Alignment, Photo, Source, TokenKind, Track, User};
+use crate::models::{Alignment, Photo, Role, Source, TokenKind, Track, User};
+use crate::notifications;
 
 #[laravel::query]
 pub struct PhotoFilters {
@@ -130,6 +131,8 @@ pub async fn store(
     }
 
     let id = input.id.unwrap_or_else(laravel::str::uuid7);
+    // An agent has no device storage, and a device_ref would hide its upload from the inbox...
+    let device_ref = if from_agent { None } else { input.device_ref };
     let source = match (from_agent, input.source) {
         (true, _) => Source::Api,
         (false, Some(Source::Api)) | (false, None) => Source::Camera,
@@ -157,13 +160,19 @@ pub async fn store(
         taken_on: input.taken_on,
         captured_at: input.captured_at.unwrap_or_else(|| laravel::now().timestamp()),
         source,
+        uploaded_by: user.id,
         blob_path,
         content_type,
         byte_size,
-        device_ref: input.device_ref,
+        device_ref,
         note: input.note,
     })
     .await?;
+
+    // The photo is saved; a push failure must not turn the upload into an error...
+    if let Err(error) = notifications::photo_added(&track, &photo, &user).await {
+        laravel::report(error);
+    }
 
     Ok(Created(resource(photo).await?))
 }
@@ -196,7 +205,9 @@ pub async fn destroy(
     track: Track,
     photo: Photo,
 ) -> laravel::Result<NoContent> {
-    authorize(&user, &track).await?;
+    let role = authorize(&user, &track).await?;
+    // Contributors may take back their own photos; only the owner curates everyone's...
+    laravel::abort_unless(role == Role::Owner || photo.uploaded_by == Some(user.id), 403)?;
 
     delete_blob(&photo).await?;
     photo.delete().await?;

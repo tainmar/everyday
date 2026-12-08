@@ -34,6 +34,11 @@ pub struct AccessToken {
     pub token_hash: String,
     pub hint: String,
     pub last_used_at: Option<Timestamp>,
+    #[serde(skip)]
+    pub apns_token: Option<String>,
+    #[serde(skip)]
+    #[default]
+    pub apns_sandbox: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

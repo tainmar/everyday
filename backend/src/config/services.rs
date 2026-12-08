@@ -13,6 +13,31 @@ pub struct Apple {
     pub audiences: Vec<String>,
 }
 
+/// Apple Push Notification service, token-based auth. Push is off until all four are set.
+#[derive(Debug, Clone, Section)]
+pub struct Apns {
+    #[env("APNS_KEY_ID")]
+    pub key_id: Option<String>,
+    #[env("APNS_TEAM_ID")]
+    pub team_id: Option<String>,
+    /// The `.p8` key's contents. Literal `\n` sequences are accepted, for single-line env editors.
+    #[env("APNS_PRIVATE_KEY")]
+    pub private_key: Option<String>,
+    /// The app's bundle ID.
+    #[env("APNS_TOPIC")]
+    pub topic: Option<String>,
+}
+
+/// Universal Links: which apps may open `https://<host>/join/...` links.
+#[derive(Debug, Clone, Section)]
+pub struct AppLinks {
+    /// `TEAMID.bundle.id` entries for apple-app-site-association.
+    #[env("APPLE_APP_IDS", separator = ",")]
+    pub app_ids: Vec<String>,
+    #[env("APP_STORE_URL")]
+    pub app_store_url: Option<String>,
+}
+
 #[derive(Debug, Clone, Section)]
 pub struct Limits {
     #[env("THROTTLE_API_KEY_PER_MINUTE", default = 120)]

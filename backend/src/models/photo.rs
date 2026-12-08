@@ -49,6 +49,7 @@ pub struct Photo {
     pub taken_on: Date,
     pub captured_at: Timestamp,
     pub source: Source,
+    pub uploaded_by: Option<u64>,
     #[serde(skip)]
     pub blob_path: Option<String>,
     pub content_type: Option<String>,

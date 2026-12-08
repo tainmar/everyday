@@ -9,12 +9,10 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.string("subject").length(16).default("person");
             table.string("storage").length(24).default("photos");
             table.jsonb("guides");
-            table.jsonb("reminder");
             table.string("timezone").length(64).default("UTC");
-            table.integer("position").default(0);
             table.timestamps();
 
-            table.index(["user_id", "position"]);
+            table.index(["user_id"]);
         })
         .await
 }

@@ -38,6 +38,11 @@ pub fn current_token_kind() -> Option<TokenKind> {
     }
 }
 
+/// The access token row the current request authenticated with.
+pub fn current_token_id() -> Option<u64> {
+    context::get_hidden::<String>("token_id")?.parse().ok()
+}
+
 async fn authenticate(request: &Request, allowed: &[TokenKind]) -> laravel::Result<Option<User>> {
     let Some(plaintext) = request.bearer_token() else {
         return Ok(None);
@@ -49,6 +54,7 @@ async fn authenticate(request: &Request, allowed: &[TokenKind]) -> laravel::Resu
         return Ok(None);
     }
 
+    context::add_hidden("token_id", token.id.to_string());
     context::add_hidden(
         "token_kind",
         match token.kind {

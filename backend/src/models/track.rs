@@ -6,7 +6,7 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Photo, User};
+use crate::models::{Photo, TrackInvite, TrackMember, User};
 
 /// What the track follows; the iOS app picks a face or animal landmark detector from it...
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -106,18 +106,20 @@ pub struct Track {
     #[default]
     pub storage: Storage,
     pub guides: Guides,
-    pub reminder: Reminder,
     #[default]
     pub timezone: String,
-    #[default]
-    pub position: i32,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
+    /// The owner. Everyone else who can add photos has a row in `members`.
     #[belongs_to]
     pub user: BelongsTo<User>,
     #[has_many]
     pub photos: HasMany<Photo>,
+    #[has_many]
+    pub members: HasMany<TrackMember>,
+    #[has_many]
+    pub invites: HasMany<TrackInvite>,
 }
 
 impl Track {
@@ -130,6 +132,7 @@ pub struct TrackPolicy;
 
 #[policy]
 impl TrackPolicy {
+    /// Settings, guides, invites, members and deletion belong to the owner alone.
     pub fn manage(user: &User, track: &Track) -> bool {
         user.id == track.user_id
     }
@@ -144,7 +147,6 @@ impl TrackFactory {
             user: User::factory(),
             name: fake.first_name(),
             guides: Guides::default(),
-            reminder: Reminder::default(),
         })
     }
 
