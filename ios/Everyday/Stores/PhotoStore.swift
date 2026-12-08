@@ -1,0 +1,52 @@
+import EverydayKit
+import Foundation
+
+/// Durable home for a track's pixels. The server only ever sees images for `everydayCloud`
+/// tracks (and, transiently, agent imports waiting in the inbox).
+protocol PhotoStore: Sendable {
+    /// Saves the image and returns an opaque reference to find it again. Named after the photo ID,
+    /// never the day: several photos can share a day.
+    func save(_ jpeg: Data, photo: UUID, track: Track, day: Day, capturedAt: Date) async throws -> String
+    func load(_ reference: String) async throws -> Data
+    func delete(_ reference: String) async throws
+}
+
+enum PhotoStoreError: LocalizedError {
+    case notAuthorized(String)
+    case notFound
+    case notConfigured(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .notAuthorized(let what): "Everyday needs access to \(what)."
+        case .notFound: "That photo is no longer in its storage."
+        case .notConfigured(let what): "\(what) isn't configured in this build."
+        }
+    }
+}
+
+enum PhotoStores {
+    static func store(for kind: StorageKind, api: APIClient) -> PhotoStore {
+        switch kind {
+        case .photos: PhotosLibraryStore()
+        case .icloud: ICloudStore(containerID: Config.cloudKitContainer)
+        case .googleDrive: GoogleDriveStore(auth: GoogleAuth.shared)
+        case .everydayCloud: EverydayCloudStore()
+        }
+    }
+}
+
+/// Pixels go up with the photo record itself (see `AppModel.capture`), so there is nothing to save
+/// separately; loading follows the short-lived signed URL the API returns.
+struct EverydayCloudStore: PhotoStore {
+    func save(_ jpeg: Data, photo: UUID, track: Track, day: Day, capturedAt: Date) async throws -> String { "server" }
+
+    func load(_ reference: String) async throws -> Data {
+        guard let url = URL(string: reference) else { throw PhotoStoreError.notFound }
+        let (data, response) = try await URLSession.shared.data(from: url)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw PhotoStoreError.notFound }
+        return data
+    }
+
+    func delete(_ reference: String) async throws {}
+}

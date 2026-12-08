@@ -1,0 +1,10 @@
+# Railway: set the service's root directory to /backend.
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+preDeployCommand = ["/app/everyday migrate --force"]
+healthcheckPath = "/up"
+healthcheckTimeout = 60
+restartPolicyType = "ON_FAILURE"

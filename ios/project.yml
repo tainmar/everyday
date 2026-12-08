@@ -1,0 +1,29 @@
+# Generate the Xcode project with: brew install xcodegen && xcodegen
+name: Everyday
+options:
+  bundleIdPrefix: io.everyday
+  deploymentTarget:
+    iOS: "17.0"
+packages:
+  EverydayKit:
+    path: EverydayKit
+settings:
+  base:
+    DEVELOPMENT_TEAM: ""            # set your Apple team ID
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Everyday:
+    type: application
+    platform: iOS
+    sources: [Everyday]
+    dependencies:
+      - package: EverydayKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.everyday.app
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_ENTITLEMENTS: Everyday/Everyday.entitlements
+        INFOPLIST_FILE: Everyday/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
