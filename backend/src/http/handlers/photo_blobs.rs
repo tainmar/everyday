@@ -3,7 +3,7 @@ use laravel::model::update;
 use laravel::prelude::*;
 use laravel::validation::Sometimes;
 
-use crate::http::handlers::photos::{PhotoResource, delete_blob, resource};
+use crate::http::handlers::photos::{PhotoResource, delete_blob, ensure_live, resource};
 use crate::http::handlers::tracks::authorize_owner;
 use crate::models::{Photo, Track, User};
 
@@ -32,6 +32,7 @@ pub async fn update(
     Valid(input): Valid<PhotoBlob>,
 ) -> laravel::Result<Json<PhotoResource>> {
     authorize_owner(&user, &track).await?;
+    ensure_live(&photo)?;
     delete_blob(&photo).await?;
 
     let extension = input.photo.extension().unwrap_or("jpg");
@@ -58,6 +59,7 @@ pub async fn destroy(
     Valid(input): Valid<ImportedBlob>,
 ) -> laravel::Result<Json<PhotoResource>> {
     authorize_owner(&user, &track).await?;
+    ensure_live(&photo)?;
     delete_blob(&photo).await?;
 
     let device_ref = match input.device_ref {

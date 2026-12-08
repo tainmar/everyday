@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use crate::http::guards::{AnyToken, DeviceTokens};
 use crate::http::handlers::{
     api_keys, apple_sessions, device_tokens, inbox, invitation_acceptances, invitations, invites, me, members,
-    photo_blobs, photos, push_tokens, tracks,
+    photo_blobs, photo_restorations, photos, push_tokens, recently_deleted, track_restorations, tracks,
 };
 use crate::http::middleware::throttle_tokens;
 
@@ -56,6 +56,10 @@ pub fn routes(route: &mut Router) {
                 route.delete("/auth/token/push", push_tokens::destroy);
                 route.patch("/tracks/{track}", tracks::update);
                 route.delete("/tracks/{track}", tracks::destroy);
+                route.post("/tracks/{track}/restore", track_restorations::store);
+                route.post("/tracks/{track}/photos/{photo}/restore", photo_restorations::store);
+                route.get("/recently-deleted", recently_deleted::index);
+                route.delete("/recently-deleted", recently_deleted::destroy);
                 route.patch("/tracks/{track}/photos/{photo}", photos::update);
                 route.delete("/tracks/{track}/photos/{photo}", photos::destroy);
                 route

@@ -80,8 +80,13 @@ public final class APIClient: @unchecked Sendable {
             : try await send("PATCH", path, body: track.personalSettings)
     }
 
-    public func deleteTrack(_ id: UUID) async throws {
-        try await sendEmpty("DELETE", "tracks/\(id.uuidString.lowercased())")
+    /// Moves the track to Recently Deleted for 7 days, or erases it now with `permanently`.
+    public func deleteTrack(_ id: UUID, permanently: Bool = false) async throws {
+        try await sendEmpty("DELETE", "tracks/\(id.uuidString.lowercased())", query: Self.deletion(permanently))
+    }
+
+    public func restoreTrack(_ id: UUID) async throws -> Track {
+        try await send("POST", "tracks/\(id.uuidString.lowercased())/restore", json: [:])
     }
 
     // MARK: Photos
@@ -139,8 +144,26 @@ public final class APIClient: @unchecked Sendable {
         return try await send("PATCH", "tracks/\(track.uuidString.lowercased())/photos/\(photo.uuidString.lowercased())", body: Body(alignment: alignment))
     }
 
-    public func deletePhoto(_ photo: UUID, track: UUID) async throws {
-        try await sendEmpty("DELETE", "tracks/\(track.uuidString.lowercased())/photos/\(photo.uuidString.lowercased())")
+    /// Everyday Cloud photos wait 7 days in Recently Deleted; others are erased at once.
+    public func deletePhoto(_ photo: UUID, track: UUID, permanently: Bool = false) async throws {
+        try await sendEmpty("DELETE", "tracks/\(track.uuidString.lowercased())/photos/\(photo.uuidString.lowercased())", query: Self.deletion(permanently))
+    }
+
+    public func restorePhoto(_ photo: UUID, track: UUID) async throws -> Photo {
+        try await send("POST", "tracks/\(track.uuidString.lowercased())/photos/\(photo.uuidString.lowercased())/restore", json: [:])
+    }
+
+    public func recentlyDeleted() async throws -> RecentlyDeleted {
+        try await send("GET", "recently-deleted")
+    }
+
+    /// Erases everything in Recently Deleted now, without waiting for the 7 days.
+    public func emptyRecentlyDeleted() async throws {
+        try await sendEmpty("DELETE", "recently-deleted")
+    }
+
+    private static func deletion(_ permanently: Bool) -> [URLQueryItem] {
+        permanently ? [URLQueryItem(name: "permanently", value: "true")] : []
     }
 
     /// Confirms the device copied an inbox photo into the track's own storage.
@@ -256,8 +279,8 @@ public final class APIClient: @unchecked Sendable {
         try await perform(request(method, path, query: [], body: Self.encoder.encode(body), contentType: "application/json"))
     }
 
-    private func sendEmpty(_ method: String, _ path: String) async throws {
-        let (data, response) = try await session.data(for: request(method, path, query: [], body: nil, contentType: nil))
+    private func sendEmpty(_ method: String, _ path: String, query: [URLQueryItem] = []) async throws {
+        let (data, response) = try await session.data(for: request(method, path, query: query, body: nil, contentType: nil))
         try Self.check(data: data, response: response)
     }
 

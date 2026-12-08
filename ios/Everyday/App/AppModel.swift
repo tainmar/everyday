@@ -135,6 +135,51 @@ final class AppModel {
         }
     }
 
+    // MARK: Recently Deleted
+
+    private(set) var recentlyDeleted = RecentlyDeleted(tracks: [], photos: [])
+
+    func loadRecentlyDeleted() async {
+        await run { self.recentlyDeleted = try await self.api.recentlyDeleted() }
+    }
+
+    func restore(_ deleted: DeletedTrack) async {
+        await run {
+            _ = try await self.api.restoreTrack(deleted.id)
+            await self.sync()
+            self.recentlyDeleted.tracks.removeAll { $0.id == deleted.id }
+        }
+    }
+
+    func restore(_ deleted: DeletedPhoto) async {
+        await run {
+            let photo = try await self.api.restorePhoto(deleted.photo.id, track: deleted.photo.trackId)
+            self.replace(photo)
+            self.recentlyDeleted.photos.removeAll { $0.id == deleted.id }
+        }
+    }
+
+    func erase(_ deleted: DeletedTrack) async {
+        await run {
+            try await self.api.deleteTrack(deleted.id, permanently: true)
+            self.recentlyDeleted.tracks.removeAll { $0.id == deleted.id }
+        }
+    }
+
+    func erase(_ deleted: DeletedPhoto) async {
+        await run {
+            try await self.api.deletePhoto(deleted.photo.id, track: deleted.photo.trackId, permanently: true)
+            self.recentlyDeleted.photos.removeAll { $0.id == deleted.id }
+        }
+    }
+
+    func emptyRecentlyDeleted() async {
+        await run {
+            try await self.api.emptyRecentlyDeleted()
+            self.recentlyDeleted = RecentlyDeleted(tracks: [], photos: [])
+        }
+    }
+
     // MARK: Sharing
 
     func loadMembers(of track: Track) async {

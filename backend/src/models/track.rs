@@ -110,6 +110,8 @@ pub struct Track {
     pub timezone: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+    /// Set while the track sits in Recently Deleted.
+    pub deleted_at: Option<Timestamp>,
 
     /// The owner. Everyone else who can add photos has a row in `members`.
     #[belongs_to]

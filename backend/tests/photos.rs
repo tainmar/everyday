@@ -202,7 +202,7 @@ async fn photos_are_scoped_to_their_track(app: Application) -> laravel::Result<(
 }
 
 #[laravel::test]
-async fn deleting_a_track_removes_its_files(app: Application) -> laravel::Result<()> {
+async fn erasing_a_track_permanently_removes_its_files(app: Application) -> laravel::Result<()> {
     let disk = storage::fake("local")?;
     let track = Track::factory().on_server().create().await?;
     let user = owner(&track).await?;
@@ -219,9 +219,8 @@ async fn deleting_a_track_removes_its_files(app: Application) -> laravel::Result
         .blob_path
         .unwrap();
 
-    app.delete(format!("/api/v1/tracks/{}", track.id))
+    app.delete(format!("/api/v1/tracks/{}?permanently=true", track.id))
         .acting_as(&user)
-        .json(json!({}))
         .await
         .assert_no_content();
 

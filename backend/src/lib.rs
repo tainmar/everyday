@@ -13,3 +13,4 @@ pub mod testing;
 pub use app::{configure, create};
 pub mod notifications;
 pub mod services;
+pub mod trash;

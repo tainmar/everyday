@@ -29,9 +29,14 @@ pub async fn show(Params(code): Params<String>) -> laravel::Result<Json<InvitePr
     }))
 }
 
+/// An invite to a track in Recently Deleted is as dead as an expired one.
 pub async fn usable(code: &str) -> laravel::Result<TrackInvite> {
-    match TrackInvite::usable(code).await? {
-        Some(invite) => Ok(invite),
-        None => laravel::abort!(404, "This invite has expired or was revoked."),
+    if let Some(invite) = TrackInvite::usable(code).await?
+        && Track::find(invite.track_id)
+            .await?
+            .is_some_and(|track| track.deleted_at.is_none())
+    {
+        return Ok(invite);
     }
+    laravel::abort!(404, "This invite has expired or was revoked.")
 }

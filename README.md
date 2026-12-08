@@ -24,6 +24,7 @@ ios/       SwiftUI app (iOS 17+), project generated with XcodeGen
 | Alignment | Vision on device (face landmarks for people, animal body pose for pets) → eye positions stored on the photo → similarity transform at playback/export | Non-destructive: originals are never rewritten, and imported photos get aligned too |
 | Agent imports | User mints an API key (`evk_…`) in the app; agent follows `/api/agents.md` | Keys can read, create tracks and upload; they can't delete, change settings or mint keys. 120 req/min and 10k/day **per user** (more keys don't buy more quota) |
 | Shared tracks | Owner sends an invite link (`https://everyday.procrastination.land/join/ABCD-EFGH`) through the share sheet; it opens the app via Universal Links. Owner + contributors; contributors add photos and delete only their own | **Everyday Cloud only**: nobody else can write to the owner's Photos/iCloud/Drive, so sharing moves the track there first (uploads every original, resumable). No email: Sign in with Apple hides most addresses, so invite-by-email couldn't match accounts |
+| Recently Deleted | Deleting a track (any storage) or a photo on an Everyday Cloud track sets `deleted_at`; it vanishes everywhere but can be restored for **7 days**. An hourly tick inside the web server erases rows **and** stored images after that. "Delete now" / "Delete all" skip the wait | No cron service needed on Railway. Device-storage photos are erased at once, since the app also deletes the original in Photos/iCloud/Drive (Apple Photos keeps its own 30-day Recently Deleted). Account deletion stays immediate |
 | Push | APNs from the backend (token auth, HTTP/2). A fresh photo on a shared track sends everyone else a silent push that cancels their reminder for today ("whoever is with them" took it), plus a "Ada added a photo" alert at most every 10 min per track, if they keep alerts on. Backfills older than yesterday notify no one | Reminders stay local notifications; push only coordinates between people |
 | Agent uploads into a Photos/iCloud/Drive track | Land in a server **inbox**; the app copies them into the track's storage, then deletes the server copy | Keeps "my photos aren't on your server" true once the phone has synced |
 
@@ -35,7 +36,7 @@ cp .env.example .env                 # point DATABASE_URL at Postgres
 cargo run -- key:generate
 cargo run -- migrate
 cargo run                            # http://127.0.0.1:8000
-cargo test                           # needs Postgres; 46 feature tests
+cargo test                           # needs Postgres; 53 feature tests
 ```
 
 Requires Rust ≥ 1.99. The `laravel` CLI is optional; `cargo run -- <command>` does the same thing.
@@ -48,7 +49,9 @@ GET    /api/v1/me            DELETE /api/v1/me     DELETE /api/v1/auth/token
 GET    /api/v1/tracks        POST /api/v1/tracks   GET|PATCH|DELETE /api/v1/tracks/{id}
 GET    /api/v1/tracks/{id}/photos?from&to&changed_since&limit&cursor  → {data, next_cursor}
 POST   /api/v1/tracks/{id}/photos                 multipart photo + taken_on (+ captured_at, id); same id twice = no-op
-GET|PATCH|DELETE /api/v1/tracks/{id}/photos/{photo}
+GET|PATCH|DELETE /api/v1/tracks/{id}/photos/{photo}     DELETE → Recently Deleted (cloud); ?permanently=true erases
+POST   /api/v1/tracks/{id}/restore   POST /api/v1/tracks/{id}/photos/{photo}/restore
+GET|DELETE /api/v1/recently-deleted              list with purges_at · erase everything now
 DELETE /api/v1/tracks/{id}/photos/{photo}/blob    device confirms it moved an inbox photo
 GET    /api/v1/inbox
 GET|POST /api/v1/api-keys    DELETE /api/v1/api-keys/{id}
@@ -98,11 +101,11 @@ entitlements already declare `applinks:everyday.procrastination.land`. Set `Ever
 
 ## Status, honestly
 
-- **Backend**: compiles, 46 feature tests pass against Postgres, clippy clean, release build OK. Not deployed.
+- **Backend**: compiles, 53 feature tests pass against Postgres, clippy clean, release build OK. Not deployed.
   The Docker image has not been built (no Docker daemon where it was written).
 - **APNs sending is untested against Apple**: the client (HTTP/2, ES256 provider token, dead-token cleanup)
   compiles and is faked in tests, but no real push has been sent. Expect to debug it once with a real key and device.
-- **EverydayKit**: 18 tests pass on Linux (Swift 6.4).
+- **EverydayKit**: 20 tests pass on Linux (Swift 6.4).
 - **iOS app target**: written but **never compiled**. It was authored on Linux without Xcode. Expect a round
   of compile fixes on first open, then device testing (camera, PhotoKit, CloudKit, Drive OAuth all need a real
   device and real credentials).

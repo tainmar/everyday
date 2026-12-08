@@ -8,9 +8,10 @@ use laravel::validation::Sometimes;
 use serde::Serialize;
 
 use crate::http::guards::current_token_kind;
-use crate::http::handlers::tracks::authorize;
+use crate::http::handlers::tracks::{Deletion, authorize};
 use crate::models::{Alignment, Photo, Role, Source, TokenKind, Track, User};
 use crate::notifications;
+use crate::trash;
 
 #[laravel::query]
 pub struct PhotoFilters {
@@ -82,6 +83,7 @@ pub async fn index(
     // A day can hold any number of photos, so the cursor walks (day, moment, id), never the day alone...
     let mut query = track
         .photos()
+        .filter(Photo::deleted_at.is_null())
         .order_by(Photo::taken_on)
         .order_by(Photo::captured_at)
         .order_by(Photo::id);
@@ -183,6 +185,7 @@ pub async fn show(
     photo: Photo,
 ) -> laravel::Result<Json<PhotoResource>> {
     authorize(&user, &track).await?;
+    ensure_live(&photo)?;
 
     Ok(Json(resource(photo).await?))
 }
@@ -194,25 +197,36 @@ pub async fn update(
     Valid(input): Valid<EditPhoto>,
 ) -> laravel::Result<Json<PhotoResource>> {
     authorize(&user, &track).await?;
+    ensure_live(&photo)?;
 
     update!(photo { ..input }).await?;
 
     Ok(Json(resource(photo).await?))
 }
 
+/// On Everyday Cloud tracks the photo waits 7 days in Recently Deleted; elsewhere the app also
+/// deletes the original from Photos/iCloud/Drive, so the record goes at once.
 pub async fn destroy(
     Authenticated(user): Authenticated<User>,
     track: Track,
-    photo: Photo,
+    mut photo: Photo,
+    Query(deletion): Query<Deletion>,
 ) -> laravel::Result<NoContent> {
     let role = authorize(&user, &track).await?;
     // Contributors may take back their own photos; only the owner curates everyone's...
     laravel::abort_unless(role == Role::Owner || photo.uploaded_by == Some(user.id), 403)?;
 
-    delete_blob(&photo).await?;
-    photo.delete().await?;
-
+    if deletion.permanently || !track.storage.is_on_server() {
+        trash::purge_photo(photo).await?;
+    } else if photo.deleted_at.is_none() {
+        trash::trash_photo(&mut photo).await?;
+    }
     Ok(NoContent)
+}
+
+/// Photos in Recently Deleted answer 404 everywhere but restore and erase.
+pub fn ensure_live(photo: &Photo) -> laravel::Result<()> {
+    laravel::abort_if(photo.deleted_at.is_some(), 404)
 }
 
 pub async fn resource(photo: Photo) -> laravel::Result<PhotoResource> {

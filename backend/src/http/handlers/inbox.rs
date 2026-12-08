@@ -19,15 +19,19 @@ pub struct Inbox {
 pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Json<Inbox>> {
     let track_ids: Vec<_> = user
         .tracks()
-        .filter(Track::storage.ne(Storage::EverydayCloud))
+        .filter(Track::storage.ne(Storage::EverydayCloud) & Track::deleted_at.is_null())
         .get()
         .await?
         .into_iter()
         .map(|track| track.id)
         .collect();
 
-    let pending = Photo::query()
-        .filter(Photo::track_id.is_in(track_ids) & Photo::blob_path.is_not_null() & Photo::device_ref.is_null());
+    let pending = Photo::query().filter(
+        Photo::track_id.is_in(track_ids)
+            & Photo::blob_path.is_not_null()
+            & Photo::device_ref.is_null()
+            & Photo::deleted_at.is_null(),
+    );
     let remaining = pending.clone().count().await?;
     let photos = pending.order_by(Photo::taken_on).limit(INBOX_PAGE).get().await?;
 

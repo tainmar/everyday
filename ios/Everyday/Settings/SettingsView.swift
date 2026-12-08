@@ -16,6 +16,11 @@ struct SettingsView: View {
                     }
                 }
                 Section {
+                    NavigationLink("Recently deleted") { RecentlyDeletedView() }
+                } footer: {
+                    Text("Deleted tracks, and photos on Everyday Cloud, can be restored for 7 days.")
+                }
+                Section {
                     NavigationLink("API keys for agents") { APIKeysView() }
                 } footer: {
                     Text("Let an AI agent backfill years of photos from your archives.")

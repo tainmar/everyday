@@ -1,12 +1,12 @@
 use laravel::http::{Created, NoContent};
 use laravel::model::{create, update};
 use laravel::prelude::*;
-use laravel::storage;
 use laravel::str::Uuid;
 use laravel::validation::Sometimes;
 use serde::Serialize;
 
 use crate::models::{Guides, Photo, Reminder, Role, Storage, Subject, Track, TrackMember, TrackPolicy, User};
+use crate::trash;
 
 #[laravel::input(fills = Track)]
 #[validate(authenticated)]
@@ -99,7 +99,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         .pluck(TrackMember::track_id)
         .await?;
     let tracks = Track::query()
-        .filter(Track::user_id.eq(user.id) | Track::id.is_in(&joined))
+        .filter((Track::user_id.eq(user.id) | Track::id.is_in(&joined)) & Track::deleted_at.is_null())
         .order_by(Track::created_at)
         .get()
         .await?;
@@ -190,15 +190,35 @@ pub async fn update(
     Ok(Json(resource(&user, track).await?))
 }
 
-pub async fn destroy(Authenticated(user): Authenticated<User>, track: Track) -> laravel::Result<NoContent> {
-    authorize_owner(&user, &track).await?;
-    storage::delete_directory(&track.blob_directory()).await?;
-    track.delete().await?;
+#[laravel::query]
+pub struct Deletion {
+    /// Skip Recently Deleted and erase now. Also how an item already in Recently Deleted is erased.
+    #[default = false]
+    pub permanently: bool,
+}
+
+/// Moves the track to Recently Deleted for 7 days: it disappears for everyone on it, and comes
+/// back whole (photos, members) if restored.
+pub async fn destroy(
+    Authenticated(user): Authenticated<User>,
+    mut track: Track,
+    Query(deletion): Query<Deletion>,
+) -> laravel::Result<NoContent> {
+    // Not `authorize`: erasing must still work on a track that is already in Recently Deleted...
+    laravel::abort_unless(TrackPolicy::manage(&user, &track), 404)?;
+
+    if deletion.permanently {
+        trash::purge_track(track).await?;
+    } else if track.deleted_at.is_none() {
+        trash::trash_track(&mut track).await?;
+    }
     Ok(NoContent)
 }
 
 /// Other users' tracks answer 404, not 403, so their IDs can't be probed...
+/// Tracks in Recently Deleted are hidden from every route but restore and erase.
 pub async fn authorize(user: &User, track: &Track) -> laravel::Result<Role> {
+    laravel::abort_if(track.deleted_at.is_some(), 404)?;
     TrackMember::role_of(user, track).await?.or_abort(404)
 }
 
@@ -215,7 +235,11 @@ async fn ensure_storage_can_change(track: &Track, to: Storage) -> laravel::Resul
         return Ok(());
     }
     if to.is_on_server() {
-        let missing = track.photos().filter(Photo::blob_path.is_null()).count().await?;
+        let missing = track
+            .photos()
+            .filter(Photo::blob_path.is_null() & Photo::deleted_at.is_null())
+            .count()
+            .await?;
         if missing > 0 {
             laravel::abort!(
                 422,

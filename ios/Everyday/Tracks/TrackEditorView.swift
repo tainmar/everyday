@@ -110,14 +110,16 @@ struct TrackEditorView: View {
                 }
             }
             .confirmationDialog("Delete \(track.name)?", isPresented: $confirmDelete) {
-                Button("Delete track and its history", role: .destructive) {
+                Button("Delete track", role: .destructive) {
                     Task {
                         await model.delete(track)
                         dismiss()
                     }
                 }
             } message: {
-                Text("Photos already saved to Apple Photos, iCloud or Drive stay there.")
+                Text(track.isShared
+                     ? "It disappears for everyone on it. You can restore it from Settings › Recently Deleted for 7 days."
+                     : "You can restore it from Settings › Recently Deleted for 7 days. Photos saved to Apple Photos, iCloud or Drive stay there either way.")
             }
         }
     }

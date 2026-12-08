@@ -59,6 +59,8 @@ pub struct Photo {
     pub note: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+    /// Set while the photo sits in Recently Deleted (Everyday Cloud tracks only).
+    pub deleted_at: Option<Timestamp>,
 
     #[belongs_to]
     pub track: BelongsTo<Track>,

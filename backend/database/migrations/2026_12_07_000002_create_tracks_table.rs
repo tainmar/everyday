@@ -11,6 +11,8 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.jsonb("guides");
             table.string("timezone").length(64).default("UTC");
             table.timestamps();
+            // Recently Deleted: purged for good 7 days later (see `trash::purge_expired`)...
+            table.timestamp("deleted_at").nullable().index();
 
             table.index(["user_id"]);
         })

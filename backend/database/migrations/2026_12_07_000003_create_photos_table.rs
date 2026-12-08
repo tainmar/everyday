@@ -17,6 +17,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.jsonb("alignment").nullable();
             table.string("note").length(500).nullable();
             table.timestamps();
+            table.timestamp("deleted_at").nullable().index();
 
             table.index(["track_id", "taken_on", "captured_at", "id"]);
         })

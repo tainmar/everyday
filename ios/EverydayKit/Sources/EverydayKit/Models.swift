@@ -237,6 +237,49 @@ public struct Photo: Codable, Identifiable, Equatable, Sendable {
     public var hasBlob: Bool
     public var downloadUrl: URL?
     public var updatedAt: Date?
+    /// Set while the photo is in Recently Deleted.
+    public var deletedAt: Date?
+}
+
+/// Recently Deleted: everything here is erased for good at `purgesAt`, 7 days after deletion.
+public struct RecentlyDeleted: Decodable, Sendable {
+    public var tracks: [DeletedTrack]
+    public var photos: [DeletedPhoto]
+}
+
+public struct DeletedTrack: Decodable, Identifiable, Equatable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var subject: Subject
+    public var storage: StorageKind
+    public var photosCount: Int
+    public var deletedAt: Date
+    public var purgesAt: Date
+}
+
+public struct DeletedPhoto: Decodable, Identifiable, Equatable, Sendable {
+    public var photo: Photo
+    public var purgesAt: Date
+    public var id: UUID { photo.id }
+
+    enum CodingKeys: String, CodingKey { case purgesAt }
+
+    public init(from decoder: Decoder) throws {
+        photo = try Photo(from: decoder)
+        purgesAt = try decoder.container(keyedBy: CodingKeys.self).decode(Date.self, forKey: .purgesAt)
+    }
+}
+
+public extension Date {
+    /// "6 days left", "1 day left", "less than a day left" for Recently Deleted rows.
+    func daysLeft(from now: Date = Date()) -> String {
+        let days = Int(timeIntervalSince(now) / 86_400)
+        switch days {
+        case ..<1: return "less than a day left"
+        case 1: return "1 day left"
+        default: return "\(days) days left"
+        }
+    }
 }
 
 public struct User: Codable, Equatable, Sendable {
