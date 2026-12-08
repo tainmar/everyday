@@ -66,7 +66,8 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
     }))
 }
 
-/// "Delete all now": erases everything listed above, images included, without waiting 7 days.
+/// "Delete all now": erases the images of everything listed above without waiting 7 days. The
+/// rows stay, soft-deleted, and leave the list.
 pub async fn destroy(Authenticated(user): Authenticated<User>) -> laravel::Result<NoContent> {
     for photo in deleted_photos(&user).await? {
         trash::purge_photo(photo).await?;
@@ -79,7 +80,7 @@ pub async fn destroy(Authenticated(user): Authenticated<User>) -> laravel::Resul
 
 async fn deleted_tracks(user: &User) -> laravel::Result<Vec<Track>> {
     user.tracks()
-        .filter(Track::deleted_at.is_not_null())
+        .filter(Track::deleted_at.is_not_null() & Track::files_purged_at.is_null())
         .latest(Track::deleted_at)
         .get()
         .await
@@ -98,6 +99,7 @@ async fn deleted_photos(user: &User) -> laravel::Result<Vec<Photo>> {
     Photo::query()
         .filter(
             Photo::deleted_at.is_not_null()
+                & Photo::files_purged_at.is_null()
                 & (Photo::track_id.is_in(&owned) | (Photo::uploaded_by.eq(user.id) & Photo::track_id.is_in(&joined))),
         )
         .latest(Photo::deleted_at)

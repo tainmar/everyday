@@ -59,8 +59,11 @@ pub struct Photo {
     pub note: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
-    /// Set while the photo sits in Recently Deleted (Everyday Cloud tracks only).
+    /// Soft delete: the row is kept for good once set; only the stored image is erased.
     pub deleted_at: Option<Timestamp>,
+    /// When the image went (7 days after `deleted_at`, or at once when erased). No restore after.
+    #[serde(skip)]
+    pub files_purged_at: Option<Timestamp>,
 
     #[belongs_to]
     pub track: BelongsTo<Track>,

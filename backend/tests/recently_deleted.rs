@@ -118,7 +118,7 @@ async fn a_deleted_cloud_photo_can_be_restored(app: Application) -> laravel::Res
 }
 
 #[laravel::test]
-async fn device_storage_photos_are_deleted_at_once(app: Application) -> laravel::Result<()> {
+async fn device_storage_photos_cannot_be_restored(app: Application) -> laravel::Result<()> {
     let track = Track::factory().create().await?;
     let owner = User::find_or_fail(track.user_id).await?;
     let photo = Photo::factory().for_(Photo::track, &track).create().await?;
@@ -128,15 +128,20 @@ async fn device_storage_photos_are_deleted_at_once(app: Application) -> laravel:
         .await
         .assert_no_content();
 
-    assert!(Photo::find(photo.id).await?.is_none());
+    let photo = Photo::find_or_fail(photo.id).await?;
+    assert!(photo.deleted_at.is_some() && photo.files_purged_at.is_some());
+    app.post(format!("/api/v1/tracks/{}/photos/{}/restore", track.id, photo.id))
+        .acting_as(&owner)
+        .await
+        .assert_status(410);
 
     Ok(())
 }
 
 #[laravel::test]
-async fn the_hourly_purge_erases_only_what_is_older_than_seven_days(app: Application) -> laravel::Result<()> {
+async fn the_hourly_purge_erases_only_the_images_older_than_seven_days(app: Application) -> laravel::Result<()> {
     let disk = storage::fake("local")?;
-    let (mut old_track, _, old_photo) = cloud_track_with_photo(&app).await?;
+    let (mut old_track, owner, old_photo) = cloud_track_with_photo(&app).await?;
     let (mut recent_track, _, _) = cloud_track_with_photo(&app).await?;
     let (_, _, mut old_loose_photo) = cloud_track_with_photo(&app).await?;
     let (_, _, mut recent_loose_photo) = cloud_track_with_photo(&app).await?;
@@ -145,15 +150,30 @@ async fn the_hourly_purge_erases_only_what_is_older_than_seven_days(app: Applica
 
     app.tick("purge-trash").await?;
 
-    assert!(Track::find(old_track.id).await?.is_none());
     disk.assert_missing(old_photo.blob_path.as_deref().unwrap()).await;
-    assert!(Photo::find(old_loose_photo.id).await?.is_none());
     disk.assert_missing(old_loose_photo.blob_path.as_deref().unwrap()).await;
+    // Rows are kept for good, soft-deleted, with no image left behind them...
+    let track = Track::find_or_fail(old_track.id).await?;
+    assert!(track.deleted_at.is_some() && track.files_purged_at.is_some());
+    let photo = Photo::find_or_fail(old_photo.id).await?;
+    assert!(photo.blob_path.is_none() && photo.files_purged_at.is_some());
+    let loose = Photo::find_or_fail(old_loose_photo.id).await?;
+    assert!(loose.deleted_at.is_some() && loose.blob_path.is_none() && loose.files_purged_at.is_some());
+    // ...so they can no longer be restored, and leave Recently Deleted.
+    app.post(format!("/api/v1/tracks/{}/restore", old_track.id))
+        .acting_as(&owner)
+        .await
+        .assert_status(410);
 
-    assert!(Track::find(recent_track.id).await?.is_some());
-    assert!(Photo::find(recent_loose_photo.id).await?.is_some());
+    let track = Track::find_or_fail(recent_track.id).await?;
+    assert!(track.files_purged_at.is_none());
+    let photo = Photo::find_or_fail(recent_loose_photo.id).await?;
+    assert!(photo.blob_path.is_some() && photo.files_purged_at.is_none());
     disk.assert_exists(recent_loose_photo.blob_path.as_deref().unwrap())
         .await;
+
+    // A second run finds nothing left to do.
+    app.tick("purge-trash").await?;
 
     Ok(())
 }
@@ -172,7 +192,7 @@ async fn items_can_be_erased_now_one_by_one_or_all_at_once(app: Application) -> 
         .acting_as(&owner)
         .await
         .assert_no_content();
-    assert!(Track::find(track.id).await?.is_none());
+    assert!(Track::find_or_fail(track.id).await?.files_purged_at.is_some());
     disk.assert_missing(photo.blob_path.as_deref().unwrap()).await;
 
     let second = Track::factory().on_server().for_(Track::user, &owner).create().await?;
@@ -196,8 +216,11 @@ async fn items_can_be_erased_now_one_by_one_or_all_at_once(app: Application) -> 
         .acting_as(&owner)
         .await
         .assert_no_content();
-    assert!(Track::find(second.id).await?.is_none());
+    assert!(Track::find_or_fail(second.id).await?.files_purged_at.is_some());
     disk.assert_missing(second_photo.blob_path.as_deref().unwrap()).await;
+    let response = app.get("/api/v1/recently-deleted").acting_as(&owner).await;
+    response.assert_json_count_at("tracks", 0);
+    response.assert_json_count_at("photos", 0);
 
     Ok(())
 }

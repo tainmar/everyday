@@ -110,8 +110,11 @@ pub struct Track {
     pub timezone: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
-    /// Set while the track sits in Recently Deleted.
+    /// Soft delete: the row is kept for good once set; only the stored images are erased.
     pub deleted_at: Option<Timestamp>,
+    /// When the images went (7 days after `deleted_at`, or at once when erased). No restore after.
+    #[serde(skip)]
+    pub files_purged_at: Option<Timestamp>,
 
     /// The owner. Everyone else who can add photos has a row in `members`.
     #[belongs_to]

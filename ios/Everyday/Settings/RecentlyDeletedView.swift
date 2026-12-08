@@ -1,7 +1,7 @@
 import EverydayKit
 import SwiftUI
 
-/// Tracks and Everyday Cloud photos wait here for 7 days before the server erases them for good.
+/// Tracks and Everyday Cloud photos wait here for 7 days before the server erases their images.
 struct RecentlyDeletedView: View {
     @Environment(AppModel.self) private var model
     @State private var confirmEmpty = false

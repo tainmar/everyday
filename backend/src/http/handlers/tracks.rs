@@ -197,8 +197,8 @@ pub struct Deletion {
     pub permanently: bool,
 }
 
-/// Moves the track to Recently Deleted for 7 days: it disappears for everyone on it, and comes
-/// back whole (photos, members) if restored.
+/// Moves the track to Recently Deleted: it disappears for everyone on it, and comes back whole
+/// (photos, members) if restored within 7 days. The row itself is never deleted.
 pub async fn destroy(
     Authenticated(user): Authenticated<User>,
     mut track: Track,
@@ -209,7 +209,7 @@ pub async fn destroy(
 
     if deletion.permanently {
         trash::purge_track(track).await?;
-    } else if track.deleted_at.is_none() {
+    } else {
         trash::trash_track(&mut track).await?;
     }
     Ok(NoContent)

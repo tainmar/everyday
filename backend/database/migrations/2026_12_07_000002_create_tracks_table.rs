@@ -13,6 +13,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.timestamps();
             // Recently Deleted: purged for good 7 days later (see `trash::purge_expired`)...
             table.timestamp("deleted_at").nullable().index();
+            table.timestamp("files_purged_at").nullable();
 
             table.index(["user_id"]);
         })

@@ -204,8 +204,8 @@ pub async fn update(
     Ok(Json(resource(photo).await?))
 }
 
-/// On Everyday Cloud tracks the photo waits 7 days in Recently Deleted; elsewhere the app also
-/// deletes the original from Photos/iCloud/Drive, so the record goes at once.
+/// A soft delete either way. On Everyday Cloud tracks the image waits 7 days in Recently Deleted;
+/// elsewhere the app also deletes the original from Photos/iCloud/Drive, so it can't come back.
 pub async fn destroy(
     Authenticated(user): Authenticated<User>,
     track: Track,
@@ -218,7 +218,7 @@ pub async fn destroy(
 
     if deletion.permanently || !track.storage.is_on_server() {
         trash::purge_photo(photo).await?;
-    } else if photo.deleted_at.is_none() {
+    } else {
         trash::trash_photo(&mut photo).await?;
     }
     Ok(NoContent)

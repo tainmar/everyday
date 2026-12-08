@@ -225,7 +225,10 @@ async fn erasing_a_track_permanently_removes_its_files(app: Application) -> lara
         .assert_no_content();
 
     disk.assert_missing(&path).await;
-    assert_eq!(Photo::query().count().await?, 0);
+    // The rows stay, soft-deleted; only the image is gone...
+    let photo = Photo::first_where(Photo::track_id.eq(track.id)).await?.unwrap();
+    assert!(photo.blob_path.is_none() && photo.files_purged_at.is_some());
+    assert!(Track::find_or_fail(track.id).await?.deleted_at.is_some());
 
     Ok(())
 }

@@ -5,7 +5,8 @@ use crate::http::handlers::tracks::authorize;
 use crate::models::{Photo, Role, Track, User};
 use crate::trash;
 
-/// Same rule as deleting: the owner restores anyone's photo, a contributor only their own.
+/// Same rule as deleting: the owner restores anyone's photo, a contributor only their own. 410
+/// once the image has been erased.
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     track: Track,
@@ -13,6 +14,7 @@ pub async fn store(
 ) -> laravel::Result<Json<PhotoResource>> {
     let role = authorize(&user, &track).await?;
     laravel::abort_unless(role == Role::Owner || photo.uploaded_by == Some(user.id), 403)?;
+    laravel::abort_unless(trash::restorable_photo(&photo), 410)?;
     if photo.deleted_at.is_some() {
         trash::restore_photo(&mut photo).await?;
     }
