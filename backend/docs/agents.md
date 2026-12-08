@@ -13,7 +13,10 @@ GET /api/v1/tracks
 ```
 
 Each track is one subject (the user, a kid, a dog). Match by `name` with the user.
-If it does not exist, create it:
+The list includes tracks other people shared with the user (`"role": "contributor"`, with the
+`owner`'s name): the user's key can upload to those too, and the photos are credited to the user.
+Confirm with the user before uploading into someone else's track. If the track does not exist,
+create it:
 
 ```
 POST /api/v1/tracks
@@ -59,7 +62,9 @@ Pass `cursor=<next_cursor>` for the next page.
 
 - 120 requests/minute and 10,000/day per user across all of their API keys.
   On `429`, wait for the `Retry-After` seconds, then continue. Don't parallelize beyond ~2 uploads.
-- API keys cannot delete anything, change settings or mint keys. Those need the app.
+- API keys cannot delete anything, change settings, invite people or mint keys. Those need the app.
+- Imported photos dated before yesterday send no notifications to the other people on a shared
+  track, so a large backfill stays quiet.
 
 ## Where the pixels go
 

@@ -72,8 +72,12 @@ public final class APIClient: @unchecked Sendable {
         try await send("POST", "tracks", body: track)
     }
 
+    /// Owners save everything; contributors may only save their own reminder, position and alerts.
     public func updateTrack(_ track: Track) async throws -> Track {
-        try await send("PATCH", "tracks/\(track.id.uuidString.lowercased())", body: track)
+        let path = "tracks/\(track.id.uuidString.lowercased())"
+        return track.isOwner
+            ? try await send("PATCH", path, body: track)
+            : try await send("PATCH", path, body: track.personalSettings)
     }
 
     public func deleteTrack(_ id: UUID) async throws {
@@ -148,6 +152,53 @@ public final class APIClient: @unchecked Sendable {
         try await send("GET", "inbox")
     }
 
+    /// Uploads the pixels of a photo recorded without them: how a Photos/iCloud/Drive track moves
+    /// to Everyday Cloud before it can be shared. Safe to repeat.
+    public func uploadBlob(_ jpeg: Data, photo: UUID, track: UUID) async throws -> Photo {
+        let path = "tracks/\(track.uuidString.lowercased())/photos/\(photo.uuidString.lowercased())/blob"
+        return try await sendMultipart(path, method: "PUT", fields: [:], file: ("photo", "\(photo.uuidString).jpg", "image/jpeg", jpeg))
+    }
+
+    // MARK: Sharing
+
+    public func members(of track: UUID) async throws -> [Member] {
+        try await send("GET", "tracks/\(track.uuidString.lowercased())/members")
+    }
+
+    /// Removes someone (owner), or leaves the track (your own membership).
+    public func removeMember(_ membership: Int, from track: UUID) async throws {
+        try await sendEmpty("DELETE", "tracks/\(track.uuidString.lowercased())/members/\(membership)")
+    }
+
+    public func invites(for track: UUID) async throws -> [Invite] {
+        try await send("GET", "tracks/\(track.uuidString.lowercased())/invites")
+    }
+
+    public func createInvite(for track: UUID, expiresInDays: Int = 7, maxUses: Int? = nil) async throws -> Invite {
+        struct Body: Encodable { let expiresInDays: Int; let maxUses: Int? }
+        return try await send("POST", "tracks/\(track.uuidString.lowercased())/invites", body: Body(expiresInDays: expiresInDays, maxUses: maxUses))
+    }
+
+    public func revokeInvite(_ invite: Int, for track: UUID) async throws {
+        try await sendEmpty("DELETE", "tracks/\(track.uuidString.lowercased())/invites/\(invite)")
+    }
+
+    public func invitePreview(_ code: InviteCode) async throws -> InvitePreview {
+        try await send("GET", "invites/\(code.raw)")
+    }
+
+    public func acceptInvite(_ code: InviteCode) async throws -> Track {
+        try await send("POST", "invites/\(code.raw)/accept", json: [:])
+    }
+
+    // MARK: Push
+
+    public func registerPush(deviceToken: Data, sandbox: Bool) async throws {
+        struct Body: Encodable { let token: String; let sandbox: Bool }
+        let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
+        let _: Empty = try await send("PUT", "auth/token/push", body: Body(token: hex, sandbox: sandbox))
+    }
+
     // MARK: API keys
 
     public func apiKeys() async throws -> [APIKey] {
@@ -210,7 +261,7 @@ public final class APIClient: @unchecked Sendable {
         try Self.check(data: data, response: response)
     }
 
-    private func sendMultipart<T: Decodable>(_ path: String, fields: [String: String], file: (field: String, name: String, type: String, data: Data)) async throws -> T {
+    private func sendMultipart<T: Decodable>(_ path: String, method: String = "POST", fields: [String: String], file: (field: String, name: String, type: String, data: Data)) async throws -> T {
         let boundary = "everyday-\(UUID().uuidString)"
         var body = Data()
         for (key, value) in fields.sorted(by: { $0.key < $1.key }) {
@@ -219,7 +270,7 @@ public final class APIClient: @unchecked Sendable {
         body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(file.field)\"; filename=\"\(file.name)\"\r\nContent-Type: \(file.type)\r\n\r\n")
         body.append(file.data)
         body.append("\r\n--\(boundary)--\r\n")
-        return try await perform(request("POST", path, query: [], body: body, contentType: "multipart/form-data; boundary=\(boundary)"))
+        return try await perform(request(method, path, query: [], body: body, contentType: "multipart/form-data; boundary=\(boundary)"))
     }
 
     private func request(_ method: String, _ path: String, query: [URLQueryItem], body: Data?, contentType: String?) -> URLRequest {
@@ -237,6 +288,7 @@ public final class APIClient: @unchecked Sendable {
     private func perform<T: Decodable>(_ request: URLRequest) async throws -> T {
         let (data, response) = try await session.data(for: request)
         try Self.check(data: data, response: response)
+        if T.self == Empty.self, let empty = Empty() as? T { return empty }
         return try Self.decoder.decode(T.self, from: data)
     }
 
@@ -247,6 +299,9 @@ public final class APIClient: @unchecked Sendable {
         throw APIError(status: http.statusCode, message: message ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
     }
 }
+
+/// For 204 responses.
+struct Empty: Decodable {}
 
 private extension Data {
     mutating func append(_ string: String) {

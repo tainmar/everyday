@@ -8,6 +8,7 @@ struct TrackDetailView: View {
     @Environment(AppModel.self) private var model
     @State private var capturing = false
     @State private var editing = false
+    @State private var sharing = false
     @State private var importing: [PhotosPickerItem] = []
 
     private var photos: [Photo] { model.photos[track.id] ?? [] }
@@ -38,7 +39,12 @@ struct TrackDetailView: View {
                     ForEach(photos.reversed()) { photo in
                         Thumbnail(photo: photo, track: track)
                             .contextMenu {
-                                Button("Delete", role: .destructive) { Task { await model.delete(photo, in: track) } }
+                                if let uploader = model.uploaderName(of: photo, in: track) {
+                                    Text("Added by \(uploader)")
+                                }
+                                if model.canDelete(photo, in: track) {
+                                    Button("Delete", role: .destructive) { Task { await model.delete(photo, in: track) } }
+                                }
                             }
                     }
                 }
@@ -48,6 +54,9 @@ struct TrackDetailView: View {
         .navigationTitle(track.name)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { sharing = true } label: {
+                    Image(systemName: track.isShared ? "person.2.fill" : "person.badge.plus")
+                }
                 PhotosPicker(selection: $importing, maxSelectionCount: 500, matching: .images, photoLibrary: .shared()) {
                     Image(systemName: "square.and.arrow.down")
                 }
@@ -56,6 +65,10 @@ struct TrackDetailView: View {
         }
         .fullScreenCover(isPresented: $capturing) { CaptureView(track: track) }
         .sheet(isPresented: $editing) { TrackEditorView(track: track) }
+        .sheet(isPresented: $sharing) { ShareTrackView(track: track) }
+        .task(id: track.membersCount) {
+            if track.isShared { await model.loadMembers(of: track) }
+        }
         .onChange(of: importing) { _, items in
             guard !items.isEmpty else { return }
             Task {

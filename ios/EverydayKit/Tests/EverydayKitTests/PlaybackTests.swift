@@ -7,7 +7,7 @@ struct PlaybackTests {
         Photo(
             id: UUID(), trackId: UUID(), takenOn: Day(day)!,
             capturedAt: ISO8601DateFormatter().date(from: "\(day)T\(time):00Z")!,
-            source: .camera, contentType: nil, deviceRef: nil,
+            source: .camera, uploadedBy: nil, contentType: nil, deviceRef: nil,
             alignment: aligned
                 ? Alignment(leftEye: Point(x: 0.4, y: 0.4), rightEye: Point(x: 0.6, y: 0.4), confidence: 0.9, detector: "t")
                 : nil,

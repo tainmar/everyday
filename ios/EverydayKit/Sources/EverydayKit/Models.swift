@@ -55,6 +55,25 @@ public struct Reminder: Codable, Equatable, Sendable {
     public static let `default` = Reminder(mode: .fixed, at: "09:00")
 }
 
+public enum Role: String, Codable, Sendable {
+    case owner, contributor
+}
+
+/// Another person on a track. The server never shares other people's email addresses.
+public struct Person: Codable, Identifiable, Equatable, Sendable {
+    public var id: Int
+    public var name: String
+
+    public init(id: Int, name: String) {
+        self.id = id
+        self.name = name
+    }
+
+    public var displayName: String { name.isEmpty ? "Someone" : name }
+}
+
+/// A track as the signed-in person sees it. `name` through `timezone` are shared and only the owner
+/// edits them; `reminder`, `position` and `notifyNewPhotos` are this person's own.
 public struct Track: Codable, Identifiable, Equatable, Sendable {
     public var id: UUID
     public var name: String
@@ -64,6 +83,10 @@ public struct Track: Codable, Identifiable, Equatable, Sendable {
     public var reminder: Reminder
     public var timezone: String
     public var position: Int
+    public var notifyNewPhotos: Bool
+    public private(set) var role: Role
+    public private(set) var owner: Person?
+    public private(set) var membersCount: Int
 
     public init(
         id: UUID = UUID(),
@@ -83,9 +106,86 @@ public struct Track: Codable, Identifiable, Equatable, Sendable {
         self.reminder = reminder
         self.timezone = timezone
         self.position = position
+        self.notifyNewPhotos = true
+        self.role = .owner
+        self.owner = nil
+        self.membersCount = 1
     }
 
     public var timeZone: TimeZone { TimeZone(identifier: timezone) ?? .current }
+    public var isOwner: Bool { role == .owner }
+    public var isShared: Bool { membersCount > 1 }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, subject, storage, guides, reminder, timezone, position, notifyNewPhotos, role, owner, membersCount
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        subject = try c.decodeIfPresent(Subject.self, forKey: .subject) ?? .person
+        storage = try c.decodeIfPresent(StorageKind.self, forKey: .storage) ?? .photos
+        guides = try c.decodeIfPresent(Guides.self, forKey: .guides) ?? .default
+        reminder = try c.decodeIfPresent(Reminder.self, forKey: .reminder) ?? .default
+        timezone = try c.decodeIfPresent(String.self, forKey: .timezone) ?? "UTC"
+        position = try c.decodeIfPresent(Int.self, forKey: .position) ?? 0
+        notifyNewPhotos = try c.decodeIfPresent(Bool.self, forKey: .notifyNewPhotos) ?? true
+        role = try c.decodeIfPresent(Role.self, forKey: .role) ?? .owner
+        owner = try c.decodeIfPresent(Person.self, forKey: .owner)
+        membersCount = try c.decodeIfPresent(Int.self, forKey: .membersCount) ?? 1
+    }
+
+    /// Writes only what a client may send: role, owner and member count are the server's to say.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(subject, forKey: .subject)
+        try c.encode(storage, forKey: .storage)
+        try c.encode(guides, forKey: .guides)
+        try c.encode(reminder, forKey: .reminder)
+        try c.encode(timezone, forKey: .timezone)
+        try c.encode(position, forKey: .position)
+    }
+
+    /// What a contributor may change on a shared track.
+    public var personalSettings: PersonalSettings {
+        PersonalSettings(reminder: reminder, position: position, notifyNewPhotos: notifyNewPhotos)
+    }
+}
+
+public struct PersonalSettings: Codable, Equatable, Sendable {
+    public var reminder: Reminder
+    public var position: Int
+    public var notifyNewPhotos: Bool
+}
+
+public struct Member: Codable, Identifiable, Equatable, Sendable {
+    /// The membership to delete to remove this person, or to leave. Nil only for a legacy owner row.
+    public var id: Int?
+    public var user: Person
+    public var role: Role
+    public var joinedAt: Date
+}
+
+public struct Invite: Codable, Identifiable, Equatable, Sendable {
+    public var id: Int
+    public var hint: String
+    public var expiresAt: Date
+    public var maxUses: Int?
+    public var uses: Int
+    /// Present only in the response that created the invite.
+    public var code: String?
+    public var url: URL?
+}
+
+public struct InvitePreview: Codable, Equatable, Sendable {
+    public var trackName: String
+    public var subject: Subject
+    public var owner: Person
+    public var membersCount: Int
+    public var expiresAt: Date
 }
 
 public struct Point: Codable, Equatable, Sendable {
@@ -128,6 +228,8 @@ public struct Photo: Codable, Identifiable, Equatable, Sendable {
     public var takenOn: Day
     public var capturedAt: Date
     public var source: PhotoSource
+    /// Who added it; nil once that person deleted their account.
+    public var uploadedBy: Int?
     public var contentType: String?
     public var deviceRef: String?
     public var alignment: Alignment?

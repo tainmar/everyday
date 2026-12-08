@@ -5,6 +5,7 @@ struct TrackListView: View {
     @Environment(AppModel.self) private var model
     @State private var editing: Track?
     @State private var showSettings = false
+    @State private var joining = false
 
     var body: some View {
         NavigationStack {
@@ -33,12 +34,20 @@ struct TrackListView: View {
                     Button { showSettings = true } label: { Image(systemName: "gearshape") }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { editing = Track(name: "", position: model.tracks.count) } label: { Image(systemName: "plus") }
+                    Menu {
+                        Button { editing = Track(name: "", position: model.tracks.count) } label: {
+                            Label("New track", systemImage: "plus")
+                        }
+                        Button { joining = true } label: {
+                            Label("Join with a code", systemImage: "person.2")
+                        }
+                    } label: { Image(systemName: "plus") }
                 }
             }
             .refreshable { await model.sync() }
             .sheet(item: $editing) { track in TrackEditorView(track: track) }
             .sheet(isPresented: $showSettings) { SettingsView() }
+            .sheet(isPresented: $joining) { JoinView(code: nil) }
         }
     }
 }
@@ -64,7 +73,12 @@ private struct TrackRow: View {
             .clipShape(RoundedRectangle(cornerRadius: 10))
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(track.name).font(.headline)
+                HStack(spacing: 4) {
+                    Text(track.name).font(.headline)
+                    if track.isShared {
+                        Image(systemName: "person.2.fill").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 Text("\(photos.count) photos · \(Playback.dayCount(photos)) days").font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer()

@@ -9,6 +9,10 @@ final class AppModel {
     private(set) var tracks: [Track] = []
     private(set) var photos: [UUID: [Photo]] = [:]
     private(set) var isSyncing = false
+    /// People on each shared track, loaded when a shared track is opened.
+    private(set) var members: [UUID: [Member]] = [:]
+    /// An invite opened from a link, waiting for the user to accept or dismiss it.
+    var pendingInvite: InviteCode?
     var lastError: String?
 
     let api: APIClient
@@ -31,6 +35,7 @@ final class AppModel {
             Keychain.set(session.token, for: "api.token")
             self.user = session.user
             _ = await NotificationScheduler.requestPermission()
+            UIApplication.shared.registerForRemoteNotifications()
             await self.sync()
         }
     }
@@ -54,6 +59,7 @@ final class AppModel {
         user = nil
         tracks = []
         photos = [:]
+        members = [:]
     }
 
     // MARK: Sync
@@ -66,7 +72,7 @@ final class AppModel {
         await run {
             await self.outbox.flush(api: self.api)
             self.user = try await self.api.me()
-            self.tracks = try await self.api.tracks()
+            self.tracks = try await self.api.tracks().sorted { $0.position < $1.position }
             for track in self.tracks {
                 self.photos[track.id] = Playback.ordered(try await self.api.allPhotos(in: track.id))
             }
@@ -127,6 +133,122 @@ final class AppModel {
             await LocalCache.shared.removeAll(track: track.id)
             await self.rescheduleReminders()
         }
+    }
+
+    // MARK: Sharing
+
+    func loadMembers(of track: Track) async {
+        await run { self.members[track.id] = try await self.api.members(of: track.id) }
+    }
+
+    /// The name to credit a photo to on a shared track, if it wasn't the signed-in user.
+    func uploaderName(of photo: Photo, in track: Track) -> String? {
+        guard track.isShared, let uploader = photo.uploadedBy, uploader != user?.id else { return nil }
+        return members[track.id]?.first { $0.user.id == uploader }?.user.displayName
+    }
+
+    func canDelete(_ photo: Photo, in track: Track) -> Bool {
+        track.isOwner || photo.uploadedBy == user?.id
+    }
+
+    func createInvite(for track: Track, maxUses: Int?) async -> Invite? {
+        var invite: Invite?
+        await run { invite = try await self.api.createInvite(for: track.id, maxUses: maxUses) }
+        return invite
+    }
+
+    func accept(_ code: InviteCode) async -> Track? {
+        var joined: Track?
+        await run {
+            let track = try await self.api.acceptInvite(code)
+            joined = track
+            await self.sync()
+        }
+        return joined
+    }
+
+    /// Removes someone from a track you own, or takes you off a track you joined.
+    func remove(_ member: Member, from track: Track) async {
+        guard let membership = member.id else { return }
+        await run {
+            try await self.api.removeMember(membership, from: track.id)
+            if member.user.id == self.user?.id {
+                self.tracks.removeAll { $0.id == track.id }
+                self.photos[track.id] = nil
+                self.members[track.id] = nil
+                await LocalCache.shared.removeAll(track: track.id)
+                await self.rescheduleReminders()
+            } else {
+                self.members[track.id]?.removeAll { $0.id == membership }
+                await self.sync()
+            }
+        }
+    }
+
+    /// Shared tracks live on Everyday Cloud. Uploads every photo's pixels from the track's current
+    /// storage (or, when the original is gone, from the playback cache), then switches storage.
+    /// Re-running resumes: photos already uploaded are skipped. Returns how many photos could not
+    /// be found on this device; when that is not zero the track stays where it is.
+    func moveToCloud(_ track: Track, progress: @escaping @MainActor (Int, Int) -> Void) async -> Int {
+        let pending = (photos[track.id] ?? []).filter { !$0.hasBlob }
+        let store = PhotoStores.store(for: track.storage, api: api)
+        var missing = 0
+
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { UIApplication.shared.isIdleTimerDisabled = false }
+
+        for (index, photo) in pending.enumerated() {
+            progress(index, pending.count)
+            var original: Data?
+            if let reference = photo.deviceRef { original = try? await store.load(reference) }
+            if original == nil {
+                let cached = await LocalCache.shared.url(photo: photo.id, track: track.id)
+                original = try? Data(contentsOf: cached)
+            }
+            guard let jpeg = original.flatMap(UIImage.init(data:))?.jpegData(compressionQuality: 0.9) else {
+                missing += 1
+                continue
+            }
+            do {
+                replace(try await api.uploadBlob(jpeg, photo: photo.id, track: track.id))
+            } catch {
+                lastError = error.localizedDescription
+                return pending.count - index
+            }
+        }
+        progress(pending.count, pending.count)
+
+        guard missing == 0 else { return missing }
+        var moved = track
+        moved.storage = .everydayCloud
+        await save(moved)
+        return 0
+    }
+
+    // MARK: Push
+
+    func didRegisterForPush(deviceToken: Data) async {
+        guard isSignedIn else { return }
+        #if DEBUG
+        let sandbox = true
+        #else
+        let sandbox = false
+        #endif
+        try? await api.registerPush(deviceToken: deviceToken, sandbox: sandbox)
+    }
+
+    /// Someone else on a shared track took today's photo: today's reminder is moot ("whoever is
+    /// with them" already did it). Then pull the new photo in.
+    func handle(_ event: PushEvent) async {
+        switch event {
+        case .photoAdded(let trackID, let day):
+            if let track = tracks.first(where: { $0.id == trackID }), day == today(for: track) {
+                NotificationScheduler.cancel(track: trackID, day: day)
+            }
+        case .memberJoined(let trackID):
+            members[trackID] = nil
+        }
+        await sync()
     }
 
     // MARK: Photos

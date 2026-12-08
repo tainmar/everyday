@@ -12,25 +12,34 @@ struct TrackEditorView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    TextField("Name", text: $track.name)
-                    Picker("Who", selection: $track.subject) {
-                        Text("Person").tag(Subject.person)
-                        Text("Pet").tag(Subject.pet)
-                        Text("Something else").tag(Subject.other)
-                    }
-                    .onChange(of: track.subject) { _, subject in
-                        if isNew { track.guides = subject == .pet ? .pet : .default }
+                if !track.isOwner, let owner = track.owner {
+                    Section {
+                        Text("\(owner.displayName) owns this track. Your reminder and alerts below are yours alone.")
+                            .foregroundStyle(.secondary)
                     }
                 }
 
-                Section {
-                    GuidesEditor(guides: $track.guides, sample: nil)
-                    Toggle("Show guides on camera", isOn: $track.guides.visible)
-                } header: {
-                    Text("Alignment guides")
-                } footer: {
-                    Text("Drag the eye and mouth lines. Every photo is aligned to them at playback, including imports.")
+                if track.isOwner {
+                    Section {
+                        TextField("Name", text: $track.name)
+                        Picker("Who", selection: $track.subject) {
+                            Text("Person").tag(Subject.person)
+                            Text("Pet").tag(Subject.pet)
+                            Text("Something else").tag(Subject.other)
+                        }
+                        .onChange(of: track.subject) { _, subject in
+                            if isNew { track.guides = subject == .pet ? .pet : .default }
+                        }
+                    }
+
+                    Section {
+                        GuidesEditor(guides: $track.guides, sample: nil)
+                        Toggle("Show guides on camera", isOn: $track.guides.visible)
+                    } header: {
+                        Text("Alignment guides")
+                    } footer: {
+                        Text("Drag the eye and mouth lines. Every photo is aligned to them at playback, including imports.")
+                    }
                 }
 
                 Section("Reminder") {
@@ -56,26 +65,38 @@ struct TrackEditorView: View {
                     }
                 }
 
-                Section {
-                    Picker("Store photos in", selection: $track.storage) {
-                        Text("Apple Photos").tag(StorageKind.photos)
-                        Text("iCloud").tag(StorageKind.icloud)
-                        Text("Google Drive").tag(StorageKind.googleDrive)
-                        Text("Everyday Cloud").tag(StorageKind.everydayCloud)
+                if track.isShared {
+                    Section {
+                        Toggle("Alert me when someone adds a photo", isOn: $track.notifyNewPhotos)
+                    } footer: {
+                        Text("Either way, once anyone on the track takes today's photo, your reminder for today is skipped.")
                     }
-                } header: {
-                    Text("Storage")
-                } footer: {
-                    Text(storageFooter)
                 }
 
-                if !isNew {
+                if track.isOwner {
+
+                    Section {
+                        Picker("Store photos in", selection: $track.storage) {
+                            Text("Apple Photos").tag(StorageKind.photos)
+                            Text("iCloud").tag(StorageKind.icloud)
+                            Text("Google Drive").tag(StorageKind.googleDrive)
+                            Text("Everyday Cloud").tag(StorageKind.everydayCloud)
+                        }
+                        .disabled(track.isShared)
+                    } header: {
+                        Text("Storage")
+                    } footer: {
+                        Text(track.isShared ? "Shared tracks stay on Everyday Cloud." : storageFooter)
+                    }
+                }
+
+                if !isNew && track.isOwner {
                     Section {
                         Button("Delete track", role: .destructive) { confirmDelete = true }
                     }
                 }
             }
-            .navigationTitle(isNew ? "New track" : track.name)
+            .navigationTitle(isNew ? "New track" : track.isOwner ? track.name : "Your settings")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -85,7 +106,7 @@ struct TrackEditorView: View {
                             dismiss()
                         }
                     }
-                    .disabled(track.name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(track.isOwner && track.name.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
             .confirmationDialog("Delete \(track.name)?", isPresented: $confirmDelete) {
