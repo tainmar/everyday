@@ -21,9 +21,9 @@ struct SettingsView: View {
                     Text("Deleted tracks, and photos on Everyday Cloud, can be restored for 7 days.")
                 }
                 Section {
-                    NavigationLink("API keys for agents") { APIKeysView() }
+                    NavigationLink("Connect an AI agent") { APIKeysView() }
                 } footer: {
-                    Text("Let an AI agent backfill years of photos from your archives.")
+                    Text("Let an agent such as Claude look at your photos, make videos from them, or import years of photos from your archives.")
                 }
                 Section {
                     Button("Sign out") {
@@ -62,17 +62,32 @@ struct APIKeysView: View {
             if let newKey, let token = newKey.token {
                 Section {
                     Text(token).font(.footnote.monospaced()).textSelection(.enabled)
-                    ShareLink("Share with my agent", item: agentPrompt(token: token))
-                    Button("Copy key") { UIPasteboard.general.string = token }
+                    Button("Copy key") { copy(token) }
                 } header: {
                     Text("New key")
                 } footer: {
-                    Text("Shown once. Keys can upload and read photos and create tracks; they can't delete anything.")
+                    Text("Shown once. It can read and upload photos and create tracks, but not delete anything. Photos kept outside Everyday Cloud are sent only after you approve each request on this phone.")
+                }
+                Section {
+                    LabeledContent("Address") { Text(mcpURL).font(.footnote.monospaced()).textSelection(.enabled) }
+                    Button("Copy address") { copy(mcpURL) }
+                    Button("Copy header value") { copy("Bearer \(token)") }
+                } header: {
+                    Text("Make videos with Claude")
+                } footer: {
+                    Text("On claude.ai, open Customize, Connectors, and add a custom connector with this address. Under request headers, add “authorization” with the header value. Then ask: “Make a video of my track”.")
+                }
+                Section {
+                    ShareLink("Share import instructions", item: agentPrompt(token: token))
+                } header: {
+                    Text("Import old photos")
+                } footer: {
+                    Text("For an agent that can read your files, such as Claude Code.")
                 }
             }
 
             Section("Create") {
-                TextField("Name (e.g. Claude import)", text: $name)
+                TextField("Name (e.g. Claude)", text: $name)
                 Button("Create key") { create() }.disabled(name.isEmpty)
             }
 
@@ -89,9 +104,13 @@ struct APIKeysView: View {
                 }
             }
         }
-        .navigationTitle("API keys")
+        .navigationTitle("AI agents")
         .task { keys = (try? await model.api.apiKeys()) ?? [] }
     }
+
+    private var mcpURL: String { Config.apiURL.appendingPathComponent("api/mcp").absoluteString }
+
+    private func copy(_ text: String) { UIPasteboard.general.string = text }
 
     private func create() {
         Task {

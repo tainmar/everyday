@@ -36,7 +36,7 @@ struct PhotosLibraryStore: PhotoStore {
 
         return try await withCheckedThrowingContinuation { continuation in
             PHImageManager.default().requestImageDataAndOrientation(for: asset, options: options) { data, _, _, _ in
-                if let data { continuation.resume(returning: data) } else { continuation.resume(throwing: PhotoStoreError.notFound) }
+                if let data { continuation.resume(returning: data) } else { continuation.resume(throwing: PhotoStoreError.unreachable("Photos")) }
             }
         }
     }

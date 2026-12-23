@@ -8,8 +8,19 @@ struct TrackListView: View {
     @State private var joining = false
 
     var body: some View {
+        @Bindable var model = model
         NavigationStack {
             List {
+                ForEach(model.exportRequests) { request in
+                    Button { model.reviewedRequest = ReviewedRequest(id: request.id) } label: {
+                        Label(
+                            request.status == .waitingForApproval
+                                ? "“\(request.requestedBy)” is asking for photos"
+                                : "Sending photos to “\(request.requestedBy)”",
+                            systemImage: "sparkles"
+                        )
+                    }
+                }
                 ForEach(model.tracks) { track in
                     NavigationLink(value: track.id) { TrackRow(track: track) }
                 }
@@ -65,6 +76,7 @@ struct TrackListView: View {
             .sheet(item: $editing) { track in TrackEditorView(track: track) }
             .sheet(isPresented: $showSettings) { SettingsView() }
             .sheet(isPresented: $joining) { JoinView(code: nil) }
+            .sheet(item: $model.reviewedRequest) { request in ExportRequestView(requestID: request.id) }
         }
     }
 }

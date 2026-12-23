@@ -40,6 +40,8 @@ public enum PushEvent: Equatable, Sendable {
     /// Someone else on the track added a photo for `day`: if that's today, today's reminder is moot.
     case photoAdded(track: UUID, day: Day)
     case memberJoined(track: UUID)
+    /// An agent asks for photos only this phone can reach.
+    case exportRequested(track: UUID)
 
     public init?(userInfo: [AnyHashable: Any]) {
         guard let type = userInfo["type"] as? String,
@@ -51,6 +53,8 @@ public enum PushEvent: Equatable, Sendable {
             self = .photoAdded(track: trackID, day: day)
         case "member.joined":
             self = .memberJoined(track: trackID)
+        case "export.requested":
+            self = .exportRequested(track: trackID)
         default:
             return nil
         }

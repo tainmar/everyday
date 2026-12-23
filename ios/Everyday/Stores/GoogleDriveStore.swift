@@ -37,8 +37,11 @@ struct GoogleDriveStore: PhotoStore {
         var request = URLRequest(url: URL(string: "https://www.googleapis.com/drive/v3/files/\(reference)?alt=media")!)
         request.setValue("Bearer \(try await auth.accessToken())", forHTTPHeaderField: "Authorization")
         let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw PhotoStoreError.notFound }
-        return data
+        switch (response as? HTTPURLResponse)?.statusCode {
+        case 200: return data
+        case 404: throw PhotoStoreError.notFound
+        default: throw PhotoStoreError.unreachable("Google Drive")
+        }
     }
 
     func delete(_ reference: String) async throws {

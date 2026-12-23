@@ -31,7 +31,12 @@ struct ICloudStore: PhotoStore {
     }
 
     func load(_ reference: String) async throws -> Data {
-        let record = try await database.record(for: CKRecord.ID(recordName: reference))
+        let record: CKRecord
+        do {
+            record = try await database.record(for: CKRecord.ID(recordName: reference))
+        } catch let error as CKError where error.code == .unknownItem {
+            throw PhotoStoreError.notFound
+        }
         guard let asset = record["image"] as? CKAsset, let url = asset.fileURL else { throw PhotoStoreError.notFound }
         return try Data(contentsOf: url)
     }

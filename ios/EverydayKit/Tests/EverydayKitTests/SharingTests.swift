@@ -23,6 +23,7 @@ struct SharingTests {
 
         let joined: [AnyHashable: Any] = ["type": "member.joined", "track_id": track.uuidString]
         #expect(PushEvent(userInfo: joined) == .memberJoined(track: track))
+        #expect(PushEvent(userInfo: ["type": "export.requested", "track_id": track.uuidString]) == .exportRequested(track: track))
         #expect(PushEvent(userInfo: ["type": "something.else", "track_id": track.uuidString]) == nil)
     }
 

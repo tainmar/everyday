@@ -15,10 +15,16 @@ final class AppModel {
     private(set) var members: [UUID: [Member]] = [:]
     /// An invite opened from a link, waiting for the user to accept or dismiss it.
     var pendingInvite: InviteCode?
+    /// Agents asking for photos that only this phone can reach, or being sent them.
+    private(set) var exportRequests: [ExportRequest] = []
+    /// The request on screen. A new one opens by itself, once.
+    var reviewedRequest: ReviewedRequest?
     var lastError: String?
 
     let api: APIClient
     private let outbox = Outbox()
+    private var isSendingCopies = false
+    private var announcedRequests: Set<UUID> = []
 
     var isSignedIn: Bool { api.token != nil }
 
@@ -63,6 +69,8 @@ final class AppModel {
         tracks = []
         photos = [:]
         members = [:]
+        exportRequests = []
+        reviewedRequest = nil
     }
 
     // MARK: Sync
@@ -81,6 +89,7 @@ final class AppModel {
             await self.flushOutbox()
             try await self.drainInbox()
             await self.rescheduleReminders()
+            try await self.loadExportRequests()
         }
     }
 
@@ -273,6 +282,101 @@ final class AppModel {
         return 0
     }
 
+    // MARK: Photo requests from agents
+
+    private func loadExportRequests() async throws {
+        exportRequests = try await api.exportRequests()
+        if reviewedRequest == nil,
+           let new = exportRequests.first(where: { $0.status == .waitingForApproval && !announcedRequests.contains($0.id) }) {
+            announcedRequests.insert(new.id)
+            reviewedRequest = ReviewedRequest(id: new.id)
+        }
+        // Approved earlier, then interrupted...
+        Task { await self.sendCopies() }
+    }
+
+    func approve(_ request: ExportRequest) async {
+        await run {
+            self.update(try await self.api.approveExport(request.id))
+            await self.sendCopies()
+        }
+    }
+
+    func decline(_ request: ExportRequest) async {
+        await run {
+            try await self.api.declineExport(request.id)
+            self.exportRequests.removeAll { $0.id == request.id }
+        }
+    }
+
+    private func update(_ request: ExportRequest) {
+        guard let index = exportRequests.firstIndex(where: { $0.id == request.id }) else { return }
+        exportRequests[index] = request
+    }
+
+    /// Sends what every approved request still waits for, one request at a time.
+    private func sendCopies() async {
+        guard !isSendingCopies else { return }
+        isSendingCopies = true
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer {
+            isSendingCopies = false
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
+
+        while let request = exportRequests.first(where: { $0.status == .copying }) {
+            do {
+                try await sendCopies(for: request)
+                exportRequests.removeAll { $0.id == request.id }
+            } catch let error as APIError where error.isUnauthorized {
+                return forgetSession()
+            } catch {
+                // What is left goes at the next sync...
+                lastError = "Some photos couldn't be sent: \(error.localizedDescription)"
+                return
+            }
+        }
+    }
+
+    private func sendCopies(for request: ExportRequest) async throws {
+        guard let track = tracks.first(where: { $0.id == request.trackId }) else { return }
+        for id in request.waitingPhotoIds {
+            // Gone from the list: declined on this phone, or signed out...
+            guard var current = exportRequests.first(where: { $0.id == request.id }) else { return }
+            guard let photo = photos[track.id]?.first(where: { $0.id == id }) else { continue }
+            do {
+                if let jpeg = try await playbackCopy(of: photo, in: track) {
+                    try await api.sendCopy(jpeg, of: id, to: request.id)
+                    current.ready += 1
+                } else {
+                    try await api.reportMissing(id, in: request.id)
+                    current.missing += 1
+                }
+            } catch let error as APIError where error.status == 404 {
+                continue // The photo was deleted meanwhile.
+            } catch let error as APIError where error.status == 410 {
+                return // The request expired, or was stopped on another phone.
+            }
+            update(current)
+        }
+    }
+
+    /// Nil when the original is gone for good. Throws when it just can't be reached right now, so
+    /// being offline never makes a photo look lost.
+    private func playbackCopy(of photo: Photo, in track: Track) async throws -> Data? {
+        if await !LocalCache.shared.contains(photo: photo.id, track: track.id) {
+            guard let reference = photo.deviceRef else { return nil }
+            do {
+                let original = try await PhotoStores.store(for: track.storage, api: api).load(reference)
+                try await LocalCache.shared.store(original, photo: photo.id, track: track.id)
+            } catch PhotoStoreError.notFound {
+                return nil
+            }
+        }
+        // Drawn again as a plain JPEG: no location or other metadata leaves the phone...
+        return await LocalCache.shared.image(photo: photo.id, track: track.id)?.jpegData(compressionQuality: 0.85)
+    }
+
     // MARK: Push
 
     func didRegisterForPush(deviceToken: Data) async {
@@ -295,6 +399,8 @@ final class AppModel {
             }
         case .memberJoined(let trackID):
             members[trackID] = nil
+        case .exportRequested:
+            break
         }
         await sync()
     }
@@ -437,6 +543,11 @@ final class AppModel {
             lastError = error.localizedDescription
         }
     }
+}
+
+/// `sheet(item:)` needs Identifiable; the view follows the live request by its ID.
+struct ReviewedRequest: Identifiable {
+    let id: UUID
 }
 
 /// A photo taken on this phone that hasn't fully landed yet. Its full-resolution JPEG sits next to

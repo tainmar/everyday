@@ -32,6 +32,20 @@ struct APIDecodingTests {
         #expect(object["role"] == nil && object["members_count"] == nil)
     }
 
+    @Test func decodesAnAgentsPhotoRequest() throws {
+        let json = """
+        [{"id":"01a2a18b-5daf-77e4-b948-63ae3487740e","track_id":"01a2a18b-3d19-7a23-945c-6faee3d30dd3",
+          "requested_by":"Claude","status":"waiting_for_approval","total":2,"ready":0,"missing":0,
+          "waiting_photo_ids":["01a2a18b-500c-7a95-be06-a1e253aceb8d","01a2a18b-500c-7a95-be06-a1e253aceb8e"],
+          "expires_at":"2026-12-24T06:16:34.974542Z","created_at":"2026-12-23T06:16:34Z"}]
+        """
+        let request = try APIClient.decoder.decode([ExportRequest].self, from: Data(json.utf8))[0]
+
+        #expect(request.status == .waitingForApproval)
+        #expect(request.requestedBy == "Claude")
+        #expect(request.waitingPhotoIds.count == 2)
+    }
+
     @Test func newTracksDefaultToICloud() {
         #expect(Track(name: "Me").storage == .icloud)
     }

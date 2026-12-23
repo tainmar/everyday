@@ -266,12 +266,12 @@ public final class APIClient: @unchecked Sendable {
         return encoder
     }()
 
-    private func send<T: Decodable>(_ method: String, _ path: String, query: [URLQueryItem] = [], json: [String: String?]) async throws -> T {
+    func send<T: Decodable>(_ method: String, _ path: String, query: [URLQueryItem] = [], json: [String: String?]) async throws -> T {
         let body = try JSONSerialization.data(withJSONObject: json.mapValues { $0 ?? NSNull() as Any })
         return try await perform(request(method, path, query: query, body: body, contentType: "application/json"))
     }
 
-    private func send<T: Decodable>(_ method: String, _ path: String, query: [URLQueryItem] = []) async throws -> T {
+    func send<T: Decodable>(_ method: String, _ path: String, query: [URLQueryItem] = []) async throws -> T {
         try await perform(request(method, path, query: query, body: nil, contentType: nil))
     }
 
@@ -279,12 +279,12 @@ public final class APIClient: @unchecked Sendable {
         try await perform(request(method, path, query: [], body: Self.encoder.encode(body), contentType: "application/json"))
     }
 
-    private func sendEmpty(_ method: String, _ path: String, query: [URLQueryItem] = []) async throws {
+    func sendEmpty(_ method: String, _ path: String, query: [URLQueryItem] = []) async throws {
         let (data, response) = try await session.data(for: request(method, path, query: query, body: nil, contentType: nil))
         try Self.check(data: data, response: response)
     }
 
-    private func sendMultipart<T: Decodable>(_ path: String, method: String = "POST", fields: [String: String], file: (field: String, name: String, type: String, data: Data)) async throws -> T {
+    func sendMultipart<T: Decodable>(_ path: String, method: String = "POST", fields: [String: String], file: (field: String, name: String, type: String, data: Data)) async throws -> T {
         let boundary = "everyday-\(UUID().uuidString)"
         var body = Data()
         for (key, value) in fields.sorted(by: { $0.key < $1.key }) {

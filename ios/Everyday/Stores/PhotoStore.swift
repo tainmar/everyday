@@ -15,12 +15,15 @@ enum PhotoStoreError: LocalizedError {
     case notAuthorized(String)
     case notFound
     case notConfigured(String)
+    /// Offline, or the service refused for now. Unlike `notFound`, trying again can work.
+    case unreachable(String)
 
     var errorDescription: String? {
         switch self {
         case .notAuthorized(let what): "Everyday needs access to \(what)."
         case .notFound: "That photo is no longer in its storage."
         case .notConfigured(let what): "\(what) isn't configured in this build."
+        case .unreachable(let what): "\(what) can't be reached right now."
         }
     }
 }

@@ -1,8 +1,8 @@
 # Everyday
 
 A photo a day (or as many as you like), played back as a timelapse. Several tracks (you, a kid, the dog), each with its own
-reminder schedule, alignment guides and storage choice. Users can hand an API key to an AI agent to
-backfill years of old photos.
+reminder schedule, alignment guides and storage choice. Users can connect an AI agent, which looks at
+their photos, makes videos from them (MCP), or backfills years of old ones.
 
 ```
 backend/   Laravel Rust (0.2.0, beta) API, deployable to Railway
@@ -23,6 +23,8 @@ ios/       SwiftUI app (iOS 17+), project generated with XcodeGen
 | Playback | Every photo in capture order, or **one per day** (the day's first well-aligned shot) for a steady rhythm | Only offered when some day has several photos |
 | Alignment | Vision on device (face landmarks for people, animal body pose for pets) → eye positions stored on the photo → similarity transform at playback/export | Non-destructive: originals are never rewritten, and imported photos get aligned too |
 | Agent imports | User mints an API key (`evk_…`) in the app; agent follows `/api/agents.md` | Keys can read, create tracks and upload; they can't delete, change settings or mint keys. 120 req/min and 10k/day **per user** (more keys don't buy more quota) |
+| Agent videos (MCP) | MCP server at `/api/mcp`, authenticated with the same `evk_…` keys. Tools: list tracks and photos, view up to 6 reduced pictures, export a period. A finished export gives a signed manifest link and a command (`/api/make-video.py`, Pillow + ffmpeg) that builds an MP4 with the app's own alignment maths | The video is made where the agent runs, so our server never renders video. The link expires after 24 h and dies with the export or the key |
+| Exports of Photos/iCloud/Drive tracks | The server has no pixels for these, so the phone gets a push: "Claude is asking for photos". **Nothing is sent until the owner approves on the phone.** The app then sends 1440 px copies without metadata; the server erases them after 24 h (hourly tick), or at once when the owner stops the export, erases the photo or revokes the key | New tracks default to iCloud, so without this the MCP server would have nothing to show most people. An API key alone can't pull pictures off a phone |
 | Shared tracks | Owner sends an invite link (`https://everyday.procrastination.land/join/ABCD-EFGH`) through the share sheet; it opens the app via Universal Links. Owner + contributors; contributors add photos and delete only their own | **Everyday Cloud only**: nobody else can write to the owner's Photos/iCloud/Drive, so sharing moves the track there first (uploads every original, resumable). No email: Sign in with Apple hides most addresses, so invite-by-email couldn't match accounts |
 | Recently Deleted | Deleting is a **soft delete**: the track/photo row gets `deleted_at` and is kept in the database for good, hidden everywhere. It can be restored for **7 days**. An hourly tick inside the web server (one replica at a time, via a cache lock) then erases the **stored images** and the personal details on the rows (note, face landmarks, device reference, and the track name, replaced by "Deleted track"), and sets `files_purged_at`; from then on restore answers 410. "Delete now" / "Delete all" erase the images at once | No cron service needed on Railway. Device-storage photos get `files_purged_at` at once, since the app also deletes the original in Photos/iCloud/Drive (Apple Photos keeps its own 30-day Recently Deleted). Account deletion is the exception: it hard-deletes the user's rows and files immediately (App Store 5.1.1(v), GDPR art. 17) |
 | Push | APNs from the backend (token auth, HTTP/2). A fresh photo on a shared track sends everyone else a silent push that cancels their reminder for today ("whoever is with them" took it), plus a "Ada added a photo" alert at most every 10 min per track, if they keep alerts on. Backfills older than yesterday notify no one | Reminders stay local notifications; push only coordinates between people |
@@ -36,7 +38,8 @@ cp .env.example .env                 # point DATABASE_URL at Postgres
 cargo run -- key:generate
 cargo run -- migrate
 cargo run                            # http://127.0.0.1:8000
-cargo test                           # needs Postgres; 56 tests
+cargo test                           # needs Postgres; 63 tests
+python3 tests/make_video_test.py      # needs ffmpeg and Pillow; 5 tests
 ```
 
 Requires Rust ≥ 1.99. The `laravel` CLI is optional; `cargo run -- <command>` does the same thing.
@@ -63,6 +66,12 @@ GET    /api/v1/invites/{code}                     public preview: track name, ow
 POST   /api/v1/invites/{code}/accept              join (idempotent)
 GET    /.well-known/apple-app-site-association    GET /join/{code} (fallback page)
 GET    /api/agents.md                             instructions written for agents
+ANY    /api/mcp                                   MCP server (API keys only): list_tracks, list_photos, view_photos, export_photos, get_export
+GET    /api/make-video.py                         manifest → aligned MP4
+GET    /api/v1/exports       DELETE /api/v1/exports/{id}          app: requests to approve or finish · decline, or stop and erase
+POST   /api/v1/exports/{id}/approval              app: the owner said yes
+PUT    /api/v1/exports/{id}/photos/{photo}        app: one temporary JPEG copy, or an empty body when the original is gone
+GET    /api/v1/exports/{id}/manifest?signature=…  signed link, no key: frames in order, with picture links and eye positions
 ```
 
 ### Deploying to Railway (not done yet)
@@ -123,18 +132,22 @@ waiting to upload".
 
 ## Status, honestly
 
-- **Backend**: 56 tests pass against Postgres, clippy clean. CI also builds the Docker image (checked: runs
+- **Backend**: 63 tests pass against Postgres, clippy clean. CI also builds the Docker image (checked: runs
   as non-root, refuses an unsafe production config) and runs `cargo audit`. Not deployed.
 - **APNs sending is untested against Apple**: the client (HTTP/2, ES256 provider token, dead-token cleanup)
   compiles and is faked in tests, but no real push has been sent. Expect to debug it once with a real key and device.
-- **EverydayKit**: 21 tests pass on Linux (Swift 6.4).
+- **MCP**: checked end to end on a local server with the official Python MCP client: track list, pictures,
+  export, a simulated phone approving and sending copies, then a real aligned MP4. The tests cover the old
+  `initialize` handshake and the stateless 2026-07-28 requests. **Not yet tried from claude.ai**, which needs
+  the server deployed. An agent without a shell can look at pictures but can't build the video itself.
+- **EverydayKit**: 22 tests pass on Linux (Swift 6.4).
 - **iOS app target**: compiled in CI on macOS, but **never run**. It was written without Xcode or a
   device. Camera, PhotoKit, CloudKit, Drive OAuth and push all need a real device and real credentials.
   Expect a round of on-device fixes.
 - **Laravel Rust is a 0.x beta released Dec 1, 2026.** It's pinned to `=0.2.0` because 0.2.0 already
   broke 0.1.x APIs. Budget for upgrade churn.
 - Sharing limits: no ownership transfer (if the owner deletes their account, the shared track and everyone's photos
-  go with it); moving a track to Everyday Cloud runs in the foreground only; photos whose originals live only on
+  go with it); moving a track to Everyday Cloud, or sending an agent the photos it asked for, runs in the foreground only; photos whose originals live only on
   another device can't be uploaded from this one.
 - Not built yet: multi-device reconciliation for Photos-library tracks (PHAsset IDs are per device),
   manual alignment nudging UI, background inbox draining, Android.
