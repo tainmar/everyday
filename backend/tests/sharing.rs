@@ -196,6 +196,24 @@ async fn contributors_add_photos_and_take_back_only_their_own(app: Application) 
         .assert_json_path("uploaded_by", shared.contributor.id);
     let theirs = response.json()["id"].as_str().unwrap().to_owned();
 
+    // Editing follows the same rule as deleting...
+    app.patch(format!("/api/v1/tracks/{}/photos/{}", shared.track.id, owners_photo.id))
+        .acting_as(&shared.contributor)
+        .json(serde_json::json!({ "note": "mine now" }))
+        .await
+        .assert_forbidden();
+    app.patch(format!("/api/v1/tracks/{}/photos/{theirs}", shared.track.id))
+        .acting_as(&shared.contributor)
+        .json(serde_json::json!({ "note": "first day of school" }))
+        .await
+        .assert_ok()
+        .assert_json_path("note", "first day of school");
+    app.patch(format!("/api/v1/tracks/{}/photos/{theirs}", shared.track.id))
+        .acting_as(&shared.owner)
+        .json(serde_json::json!({ "note": "first day of school!" }))
+        .await
+        .assert_ok();
+
     app.delete(format!("/api/v1/tracks/{}/photos/{}", shared.track.id, owners_photo.id))
         .acting_as(&shared.contributor)
         .await

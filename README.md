@@ -24,7 +24,7 @@ ios/       SwiftUI app (iOS 17+), project generated with XcodeGen
 | Alignment | Vision on device (face landmarks for people, animal body pose for pets) → eye positions stored on the photo → similarity transform at playback/export | Non-destructive: originals are never rewritten, and imported photos get aligned too |
 | Agent imports | User mints an API key (`evk_…`) in the app; agent follows `/api/agents.md` | Keys can read, create tracks and upload; they can't delete, change settings or mint keys. 120 req/min and 10k/day **per user** (more keys don't buy more quota) |
 | Shared tracks | Owner sends an invite link (`https://everyday.procrastination.land/join/ABCD-EFGH`) through the share sheet; it opens the app via Universal Links. Owner + contributors; contributors add photos and delete only their own | **Everyday Cloud only**: nobody else can write to the owner's Photos/iCloud/Drive, so sharing moves the track there first (uploads every original, resumable). No email: Sign in with Apple hides most addresses, so invite-by-email couldn't match accounts |
-| Recently Deleted | Deleting is a **soft delete**: the track/photo row gets `deleted_at` and is kept in the database for good, hidden everywhere. It can be restored for **7 days**. An hourly tick inside the web server then erases only the **stored images** and sets `files_purged_at`; from then on restore answers 410. "Delete now" / "Delete all" erase the images at once | No cron service needed on Railway. Device-storage photos get `files_purged_at` at once, since the app also deletes the original in Photos/iCloud/Drive (Apple Photos keeps its own 30-day Recently Deleted). Account deletion is the exception: it hard-deletes the user's rows and files immediately (App Store 5.1.1(v), GDPR art. 17) |
+| Recently Deleted | Deleting is a **soft delete**: the track/photo row gets `deleted_at` and is kept in the database for good, hidden everywhere. It can be restored for **7 days**. An hourly tick inside the web server (one replica at a time, via a cache lock) then erases the **stored images** and the personal details on the rows (note, face landmarks, device reference, and the track name, replaced by "Deleted track"), and sets `files_purged_at`; from then on restore answers 410. "Delete now" / "Delete all" erase the images at once | No cron service needed on Railway. Device-storage photos get `files_purged_at` at once, since the app also deletes the original in Photos/iCloud/Drive (Apple Photos keeps its own 30-day Recently Deleted). Account deletion is the exception: it hard-deletes the user's rows and files immediately (App Store 5.1.1(v), GDPR art. 17) |
 | Push | APNs from the backend (token auth, HTTP/2). A fresh photo on a shared track sends everyone else a silent push that cancels their reminder for today ("whoever is with them" took it), plus a "Ada added a photo" alert at most every 10 min per track, if they keep alerts on. Backfills older than yesterday notify no one | Reminders stay local notifications; push only coordinates between people |
 | Agent uploads into a Photos/iCloud/Drive track | Land in a server **inbox**; the app copies them into the track's storage, then deletes the server copy | Keeps "my photos aren't on your server" true once the phone has synced |
 
@@ -36,7 +36,7 @@ cp .env.example .env                 # point DATABASE_URL at Postgres
 cargo run -- key:generate
 cargo run -- migrate
 cargo run                            # http://127.0.0.1:8000
-cargo test                           # needs Postgres; 53 feature tests
+cargo test                           # needs Postgres; 56 tests
 ```
 
 Requires Rust ≥ 1.99. The `laravel` CLI is optional; `cargo run -- <command>` does the same thing.
@@ -82,7 +82,14 @@ GET    /api/agents.md                             instructions written for agent
 6. For Everyday Cloud tracks (and so for every shared track), add a Railway Bucket and set `FILESYSTEM_DISK=s3` plus its
    `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`, `AWS_BUCKET`, `AWS_ENDPOINT`,
    `AWS_USE_PATH_STYLE_ENDPOINT=true`. **Don't run on the local disk in production**: container disks are
-   wiped on redeploy.
+   wiped on redeploy. The server refuses to boot in production without an S3 disk, `APP_KEY`, an https
+   `APP_URL` and `APPLE_AUDIENCES`, and says which one is missing.
+7. **Backups**: turn on versioning for the bucket (keep noncurrent versions about 30 days) and daily
+   backups for Postgres, then restore one once to prove it works. The bucket is the only copy of
+   Everyday Cloud photos.
+8. **Errors and traces**: set `SENTRY_DSN` (every logged error, 5xx, failed purge and rejected push is
+   reported) and the `OTEL_*` variables from `.env.example` to send traces to Dash0. Logs are JSON on
+   stderr, so Railway's log search can filter on fields.
 
 ## iOS
 
@@ -101,7 +108,7 @@ entitlements already declare `applinks:everyday.procrastination.land`. Set `Ever
 
 ## Status, honestly
 
-- **Backend**: compiles, 53 feature tests pass against Postgres, clippy clean, release build OK. Not deployed.
+- **Backend**: compiles, 56 tests pass against Postgres, clippy clean, release build OK. CI also builds the Docker image and audits dependencies. Not deployed.
   The Docker image has not been built (no Docker daemon where it was written).
 - **APNs sending is untested against Apple**: the client (HTTP/2, ES256 provider token, dead-token cleanup)
   compiles and is faked in tests, but no real push has been sent. Expect to debug it once with a real key and device.

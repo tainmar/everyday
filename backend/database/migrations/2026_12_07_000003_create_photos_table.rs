@@ -21,6 +21,8 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.timestamp("files_purged_at").nullable();
 
             table.index(["track_id", "taken_on", "captured_at", "id"]);
+            // Account deletion nulls uploaded_by; without this it scans every photo...
+            table.index(["uploaded_by"]);
         })
         .await
 }

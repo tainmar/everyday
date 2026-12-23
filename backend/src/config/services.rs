@@ -1,12 +1,6 @@
 use laravel::config::Section;
 
 #[derive(Debug, Clone, Section)]
-pub struct Sentry {
-    #[env("SENTRY_DSN")]
-    pub dsn: Option<String>,
-}
-
-#[derive(Debug, Clone, Section)]
 pub struct Apple {
     /// Bundle IDs allowed as the `aud` of a Sign in with Apple identity token...
     #[env("APPLE_AUDIENCES", separator = ",")]

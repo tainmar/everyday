@@ -79,7 +79,7 @@ impl Push {
         task::background(async move {
             for delivery in deliveries {
                 if let Err(error) = apns.deliver(&delivery).await {
-                    tracing::warn!(%error, "push delivery failed");
+                    tracing::error!(%error, access_token_id = delivery.access_token_id, "push delivery failed");
                 }
             }
             Ok(())
@@ -166,23 +166,55 @@ impl ApnsClient {
             .json(payload)
             .await?;
 
+        let status = response.status().as_u16();
+        if status == 200 {
+            return Ok(());
+        }
+        let reason = response
+            .json::<Value>()
+            .ok()
+            .and_then(|body| body["reason"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let apns_id = response
+            .headers()
+            .get("apns-id")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+
         // A device that uninstalled the app, or a token from the other environment, never comes back...
-        if response.status() == 410 || response.status() == 400 {
-            let reason = response
-                .json::<Value>()
-                .ok()
-                .and_then(|body| body["reason"].as_str().map(str::to_owned));
-            if matches!(
-                reason.as_deref(),
-                Some("Unregistered" | "BadDeviceToken" | "DeviceTokenNotForTopic")
-            ) && let Some(mut token) = AccessToken::find(delivery.access_token_id).await?
-            {
+        if matches!(
+            reason.as_str(),
+            "Unregistered" | "BadDeviceToken" | "DeviceTokenNotForTopic"
+        ) {
+            tracing::info!(
+                status,
+                reason,
+                apns_id,
+                access_token_id = delivery.access_token_id,
+                "push token retired"
+            );
+            if let Some(mut token) = AccessToken::find(delivery.access_token_id).await? {
                 update!(token {
                     apns_token: None::<String>
                 })
                 .await?;
             }
+            return Ok(());
         }
+        // Apple refused our own credentials: the next send must sign a fresh provider token...
+        if reason == "ExpiredProviderToken" || reason == "InvalidProviderToken" {
+            *self.provider_token.lock().expect("provider token poisoned") = None;
+        }
+        // Everything else means pushes are not arriving (bad key, wrong topic, throttled, Apple down)...
+        tracing::error!(
+            status,
+            reason,
+            apns_id,
+            access_token_id = delivery.access_token_id,
+            user_id = delivery.user_id,
+            "APNs rejected a push"
+        );
         Ok(())
     }
 }

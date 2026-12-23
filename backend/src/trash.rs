@@ -1,18 +1,23 @@
 //! Recently Deleted. Deleting is a soft delete: the track and photo rows stay in the database for
-//! good, hidden everywhere. Only the stored images are erased, 7 days later (or at once when the
-//! person asks), and from then on the item can no longer be restored.
+//! good, hidden everywhere. The stored images are erased 7 days later (or at once when the person
+//! asks), together with the personal details on the rows: notes, face landmarks, device
+//! references and the track's name (often a child's). From then on nothing can be restored.
 //!
 //! Device-storage photos skip the wait: the app removes the original from Photos/iCloud/Drive
 //! at the same moment, so there is nothing left to bring back.
 
+use laravel::cache;
 use laravel::model::update;
 use laravel::prelude::*;
 use laravel::storage;
 use laravel::time::Timestamp;
 
-use crate::models::{Photo, Track};
+use crate::models::{Alignment, Photo, Track};
 
 pub const RETENTION_DAYS: i64 = 7;
+
+/// What a purged track is called from then on: the row stays, the name it was given does not.
+pub const PURGED_TRACK_NAME: &str = "Deleted track";
 
 pub fn purges_at(deleted_at: Timestamp) -> Timestamp {
     deleted_at.plus(RETENTION_DAYS.days())
@@ -72,9 +77,13 @@ pub async fn purge_track(mut track: Track) -> laravel::Result<()> {
         .photos()
         .update()
         .blob_path(None::<String>)
+        .device_ref(None::<String>)
+        .alignment(None::<Alignment>)
+        .note(None::<String>)
         .files_purged_at(Some(now))
         .await?;
     update!(track {
+        name: PURGED_TRACK_NAME.to_owned(),
         files_purged_at: Some(now)
     })
     .await
@@ -87,21 +96,42 @@ pub async fn purge_photo(mut photo: Photo) -> laravel::Result<()> {
     }
     update!(photo {
         blob_path: None::<String>,
+        device_ref: None::<String>,
+        alignment: None::<Alignment>,
+        note: None::<String>,
         files_purged_at: Some(laravel::now().timestamp())
     })
     .await
 }
 
-/// Runs hourly inside the web server (see `app.rs`). Safe to run on several replicas at once.
+/// Runs hourly inside the web server (see `app.rs`). One replica at a time; the others skip.
 pub async fn purge_expired() -> laravel::Result<()> {
+    cache::lock("purge-trash", 50.minutes())?
+        .get(async || purge_expired_now().await)
+        .await?;
+    Ok(())
+}
+
+/// One item that can't be erased (a storage hiccup, a bad path) must not block everyone else's
+/// erasure, hour after hour: it is reported and retried on the next run.
+async fn purge_expired_now() -> laravel::Result<()> {
     let cutoff = laravel::now().timestamp().minus(RETENTION_DAYS.days());
+    let (mut purged, mut failed) = (0_u32, 0_u32);
 
     let tracks = Track::query()
         .filter(Track::deleted_at.lt(cutoff) & Track::files_purged_at.is_null())
+        .limit(200)
         .get()
         .await?;
     for track in tracks {
-        purge_track(track).await?;
+        let id = track.id;
+        match purge_track(track).await {
+            Ok(()) => purged += 1,
+            Err(error) => {
+                failed += 1;
+                tracing::error!(%error, track_id = %id, "could not purge a deleted track");
+            }
+        }
     }
     let photos = Photo::query()
         .filter(Photo::deleted_at.lt(cutoff) & Photo::files_purged_at.is_null())
@@ -109,7 +139,16 @@ pub async fn purge_expired() -> laravel::Result<()> {
         .get()
         .await?;
     for photo in photos {
-        purge_photo(photo).await?;
+        let id = photo.id;
+        match purge_photo(photo).await {
+            Ok(()) => purged += 1,
+            Err(error) => {
+                failed += 1;
+                tracing::error!(%error, photo_id = %id, "could not purge a deleted photo");
+            }
+        }
     }
+
+    tracing::info!(purged, failed, "purged Recently Deleted");
     Ok(())
 }

@@ -11,7 +11,7 @@ name = "app"
 
 [dependencies]
 # Laravel Rust is in beta and broke APIs between 0.1.x and 0.2.0: pin exactly and upgrade deliberately.
-laravel-rust = { version = "=0.2.0", features = ["database-postgres", "s3"] }
+laravel-rust = { version = "=0.2.0", features = ["database-postgres", "s3", "opentelemetry"] }
 base64 = "0.22"
 hex = "0.4"
 jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto", "use_pem"] }
@@ -24,6 +24,8 @@ sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-util", "macros"] }
 tracing = "0.1"
+sentry = { version = "0.49.6", default-features = false, features = ["backtrace", "contexts", "panic", "tracing", "reqwest", "rustls"] }
+tracing-subscriber = { version = "0.3.24", default-features = false }
 
 # Line tables keep panic and backtrace locations while making builds faster and binaries smaller.
 [profile.dev]

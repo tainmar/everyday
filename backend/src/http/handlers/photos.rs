@@ -1,3 +1,4 @@
+use laravel::db;
 use laravel::http::{Created, NoContent, UploadedFile};
 use laravel::model::{create, update};
 use laravel::prelude::*;
@@ -126,10 +127,7 @@ pub async fn store(
     if let Some(id) = input.id
         && let Some(existing) = Photo::find(id).await?
     {
-        if existing.track_id != track.id {
-            return Err(PhotoIdTaken.into());
-        }
-        return Ok(Created(resource(existing).await?));
+        return already_stored(existing, &track).await;
     }
 
     let id = input.id.unwrap_or_else(laravel::str::uuid7);
@@ -156,20 +154,35 @@ pub async fn store(
         None => (None, None, None),
     };
 
-    let photo = create!(Photo {
+    let inserted = create!(Photo {
         id,
         track: &track,
         taken_on: input.taken_on,
         captured_at: input.captured_at.unwrap_or_else(|| laravel::now().timestamp()),
         source,
         uploaded_by: user.id,
-        blob_path,
+        blob_path: blob_path.clone(),
         content_type,
         byte_size,
         device_ref,
         note: input.note,
     })
-    .await?;
+    .await;
+    let photo = match inserted {
+        Ok(photo) => photo,
+        // Two retries raced past the lookup above; the loser answers like a retry would...
+        Err(error) if db::is_unique_violation(&error) => {
+            let existing = Photo::find_or_fail(id).await?;
+            if blob_path.is_some() && blob_path != existing.blob_path {
+                discard(blob_path.as_deref()).await;
+            }
+            return already_stored(existing, &track).await;
+        }
+        Err(error) => {
+            discard(blob_path.as_deref()).await;
+            return Err(error);
+        }
+    };
 
     // The photo is saved; a push failure must not turn the upload into an error...
     if let Err(error) = notifications::photo_added(&track, &photo, &user).await {
@@ -196,8 +209,10 @@ pub async fn update(
     mut photo: Photo,
     Valid(input): Valid<EditPhoto>,
 ) -> laravel::Result<Json<PhotoResource>> {
-    authorize(&user, &track).await?;
+    let role = authorize(&user, &track).await?;
     ensure_live(&photo)?;
+    // Same rule as deleting: a contributor edits only their own photos...
+    laravel::abort_unless(role == Role::Owner || photo.uploaded_by == Some(user.id), 403)?;
 
     update!(photo { ..input }).await?;
 
@@ -222,6 +237,23 @@ pub async fn destroy(
         trash::trash_photo(&mut photo).await?;
     }
     Ok(NoContent)
+}
+
+/// The same client ID sent twice is a no-op; reusing it on another track is a client bug.
+async fn already_stored(existing: Photo, track: &Track) -> laravel::Result<Created<PhotoResource>> {
+    if existing.track_id != track.id {
+        return Err(PhotoIdTaken.into());
+    }
+    Ok(Created(resource(existing).await?))
+}
+
+/// An image stored for a row that never got written would be an orphan nobody can see or erase.
+async fn discard(path: Option<&str>) {
+    if let Some(path) = path
+        && let Err(error) = storage::delete(path).await
+    {
+        laravel::report(error);
+    }
 }
 
 /// Photos in Recently Deleted answer 404 everywhere but restore and erase.

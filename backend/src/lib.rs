@@ -10,7 +10,7 @@ pub mod routes;
 pub mod seeders;
 pub mod testing;
 
-pub use app::{configure, create};
+pub use app::{ProductionConfig, configure, create, production_problems};
 pub mod notifications;
 pub mod services;
 pub mod trash;

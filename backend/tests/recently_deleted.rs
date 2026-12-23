@@ -320,3 +320,35 @@ async fn contributors_see_and_restore_only_photos_they_deleted(app: Application)
 
     Ok(())
 }
+
+#[laravel::test]
+async fn erasing_images_also_clears_the_personal_details_on_the_rows(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let (mut track, owner, mut photo) = cloud_track_with_photo(&app).await?;
+    let (_, _, mut loose) = cloud_track_with_photo(&app).await?;
+    update!(photo {
+        note: Some("Leo, first day of school".to_owned()),
+        device_ref: Some("asset-1".to_owned())
+    })
+    .await?;
+    update!(loose {
+        note: Some("at grandma's".to_owned())
+    })
+    .await?;
+    age(8, Some(&mut track), Some(&mut loose)).await?;
+
+    app.tick("purge-trash").await?;
+
+    let track = Track::find_or_fail(track.id).await?;
+    assert_eq!(track.name, app::trash::PURGED_TRACK_NAME);
+    assert_eq!(track.user_id, owner.id);
+    for photo in [
+        Photo::find_or_fail(photo.id).await?,
+        Photo::find_or_fail(loose.id).await?,
+    ] {
+        assert!(photo.note.is_none() && photo.device_ref.is_none() && photo.alignment.is_none());
+        assert!(photo.files_purged_at.is_some());
+    }
+
+    Ok(())
+}

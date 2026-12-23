@@ -15,6 +15,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.timestamp("revoked_at").nullable();
             table.timestamps();
             table.index(["track_id"]);
+            table.index(["created_by"]);
         })
         .await
 }

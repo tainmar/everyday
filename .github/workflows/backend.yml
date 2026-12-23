@@ -36,8 +36,10 @@ jobs:
             DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/everyday
         steps:
             - uses: actions/checkout@v7
-            - uses: dtolnay/rust-toolchain@stable
+            # Same toolchain as the Dockerfile, so a new clippy lint can't break CI unannounced...
+            - uses: dtolnay/rust-toolchain@master
               with:
+                  toolchain: "1.100"
                   components: rustfmt, clippy
             - run: cargo fmt --check
             - uses: Swatinem/rust-cache@v2
@@ -46,3 +48,28 @@ jobs:
                   cache-on-failure: true
             - run: cargo clippy --all-targets -- -D warnings
             - run: cargo test
+
+    # Known-vulnerable crates (RustSec advisory database) anywhere in the lockfile.
+    audit:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: taiki-e/install-action@v2
+              with:
+                  tool: cargo-audit
+            - run: cargo audit
+
+    # The image Railway deploys, built exactly as Railway builds it.
+    docker:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - run: docker build --tag everyday-api .
+            - name: The image starts, refuses an unsafe production config, and runs as non-root
+              run: |
+                  test "$(docker run --rm --entrypoint id everyday-api -u)" = "10001"
+                  if docker run --rm everyday-api /app/everyday route:list > out.txt 2>&1; then
+                      cat out.txt; echo "expected the production boot check to refuse"; exit 1
+                  fi
+                  cat out.txt
+                  grep -q "Refusing to start in production" out.txt
