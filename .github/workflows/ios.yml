@@ -1,19 +1,22 @@
-name: EverydayKit
+name: iOS
 
 on:
     push:
         branches: [main]
-        paths: ['ios/EverydayKit/**', '.github/workflows/ios.yml']
+        paths: ['ios/**', '.github/workflows/ios.yml']
     pull_request:
-        paths: ['ios/EverydayKit/**', '.github/workflows/ios.yml']
+        paths: ['ios/**', '.github/workflows/ios.yml']
 
 permissions:
     contents: read
 
+concurrency:
+    group: ios-${{ github.ref }}
+    cancel-in-progress: true
+
 jobs:
     # The shared logic is platform-free on purpose, so it's tested on Linux on every push.
-    # The app target itself needs macOS + Xcode (not wired up here yet).
-    swift:
+    kit:
         runs-on: ubuntu-latest
         container: swift:6.4
         defaults:
@@ -22,3 +25,39 @@ jobs:
         steps:
             - uses: actions/checkout@v7
             - run: swift test
+
+    # The app itself: generate the project, then compile both configurations for the simulator,
+    # without signing. Release matters on its own: it compiles the #if !DEBUG paths.
+    app:
+        runs-on: macos-26
+        timeout-minutes: 40
+        strategy:
+            fail-fast: false
+            matrix:
+                configuration: [Debug, Release]
+        defaults:
+            run:
+                working-directory: ios
+        steps:
+            - uses: actions/checkout@v7
+            - run: brew install xcodegen
+            - run: xcodegen generate
+            - uses: actions/cache@v5
+              with:
+                  path: ~/Library/Developer/Xcode/DerivedData/**/SourcePackages
+                  key: spm-${{ hashFiles('ios/project.yml') }}
+            - name: Build
+              run: |
+                  xcodebuild build \
+                      -project Everyday.xcodeproj \
+                      -scheme Everyday \
+                      -configuration ${{ matrix.configuration }} \
+                      -destination 'generic/platform=iOS Simulator' \
+                      -skipPackagePluginValidation \
+                      CODE_SIGNING_ALLOWED=NO \
+                      > build.log 2>&1 && status=0 || status=$?
+                  grep -E '(error|warning): ' build.log | sort -u || true
+                  exit $status
+            - name: Show the build log on failure
+              if: failure()
+              run: tail -n 200 build.log

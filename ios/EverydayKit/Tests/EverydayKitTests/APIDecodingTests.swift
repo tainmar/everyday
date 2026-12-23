@@ -28,6 +28,12 @@ struct APIDecodingTests {
         #expect(object["storage"] as? String == "google_drive")
         #expect((object["guides"] as? [String: Any])?["eyes_y"] as? Double == 0.42)
         #expect((object["reminder"] as? [String: Any])?["mode"] as? String == "random")
+        #expect(object["notify_new_photos"] as? Bool == true)
+        #expect(object["role"] == nil && object["members_count"] == nil)
+    }
+
+    @Test func newTracksDefaultToICloud() {
+        #expect(Track(name: "Me").storage == .icloud)
     }
 }
 

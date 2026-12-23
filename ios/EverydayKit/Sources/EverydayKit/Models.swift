@@ -92,7 +92,9 @@ public struct Track: Codable, Identifiable, Equatable, Sendable {
         id: UUID = UUID(),
         name: String,
         subject: Subject = .person,
-        storage: StorageKind = .photos,
+        // iCloud by default: it follows the person to a new phone. Photos-library references are
+        // per-device local identifiers, so a new phone can't find those pictures by reference...
+        storage: StorageKind = .icloud,
         guides: Guides = .default,
         reminder: Reminder = .default,
         timezone: String = TimeZone.current.identifier,
@@ -147,6 +149,7 @@ public struct Track: Codable, Identifiable, Equatable, Sendable {
         try c.encode(reminder, forKey: .reminder)
         try c.encode(timezone, forKey: .timezone)
         try c.encode(position, forKey: .position)
+        try c.encode(notifyNewPhotos, forKey: .notifyNewPhotos)
     }
 
     /// What a contributor may change on a shared track.

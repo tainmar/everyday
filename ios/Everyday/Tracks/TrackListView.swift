@@ -25,6 +25,23 @@ struct TrackListView: View {
                     }
                 }
             }
+            .safeAreaInset(edge: .bottom) {
+                if model.pendingUploads > 0 {
+                    Button { Task { await model.sync() } } label: {
+                        Label(
+                            model.pendingUploads == 1 ? "1 photo waiting to upload" : "\(model.pendingUploads) photos waiting to upload",
+                            systemImage: "arrow.triangle.2.circlepath.icloud"
+                        )
+                        .font(.footnote)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.thinMaterial, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Tries again now")
+                    .padding(.bottom, 8)
+                }
+            }
             .navigationTitle("Everyday")
             .navigationDestination(for: UUID.self) { id in
                 if let track = model.tracks.first(where: { $0.id == id }) { TrackDetailView(track: track) }

@@ -6,7 +6,7 @@ enum Keychain {
     static func set(_ value: String?, for key: String) {
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "io.everyday.app",
+            kSecAttrService as String: "land.procrastination.everyday",
             kSecAttrAccount as String: key,
         ]
         SecItemDelete(base as CFDictionary)
@@ -20,7 +20,7 @@ enum Keychain {
     static func get(_ key: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "io.everyday.app",
+            kSecAttrService as String: "land.procrastination.everyday",
             kSecAttrAccount as String: key,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,

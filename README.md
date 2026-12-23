@@ -98,7 +98,7 @@ brew install xcodegen
 cd ios && xcodegen && open Everyday.xcodeproj
 ```
 
-Set your team, bundle ID (`io.everyday.app` by default), the iCloud container, and in `Info.plist`:
+Set your team, bundle ID (`land.procrastination.everyday` by default), the iCloud container, and in `Info.plist`:
 `EverydayAPIURL`, and `GoogleClientID` plus its reversed URL scheme if you want Drive.
 For sharing, enable the **Push Notifications** and **Associated Domains** capabilities on the App ID; the
 entitlements already declare `applinks:everyday.procrastination.land`. Set `EverydayAPIURL` to

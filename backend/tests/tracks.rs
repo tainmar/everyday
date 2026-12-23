@@ -25,9 +25,17 @@ async fn users_create_a_track_with_guides_and_a_random_reminder(app: Application
         .assert_json_path("name", "Rex")
         .assert_json_path("storage", "icloud")
         .assert_json_path("reminder.mode", "random")
-        .assert_json_path("guides.eyes_y", 0.35);
+        .assert_json_path("guides.eyes_y", 0.35)
+        .assert_json_path("notify_new_photos", true);
 
     assert_eq!(user.tracks().count().await?, 1);
+
+    app.post("/api/v1/tracks")
+        .acting_as(&user)
+        .json(json!({ "name": "Quiet", "notify_new_photos": false }))
+        .await
+        .assert_created()
+        .assert_json_path("notify_new_photos", false);
 
     Ok(())
 }

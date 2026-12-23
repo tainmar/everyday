@@ -1,0 +1,6 @@
+// TestFlight and App Store builds talk to production only. Config.swift refuses anything but https here.
+EVERYDAY_API_URL = https:/$()/everyday.procrastination.land
+
+// Crash reports. Empty = Sentry off. CI passes the real one (SENTRY_DSN=... on the xcodebuild line);
+// write it as https:/$()/<key>@<host>/<project> if you put it here.
+SENTRY_DSN =

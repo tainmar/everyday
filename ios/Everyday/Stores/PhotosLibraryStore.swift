@@ -8,19 +8,19 @@ struct PhotosLibraryStore: PhotoStore {
     func save(_ jpeg: Data, photo: UUID, track: Track, day: Day, capturedAt: Date) async throws -> String {
         try await authorize()
         let album = try await album(named: "Everyday · \(track.name)")
-        var identifier: String?
+        let created = Identifier()
 
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
             request.addResource(with: .photo, data: jpeg, options: nil)
             request.creationDate = capturedAt
-            identifier = request.placeholderForCreatedAsset?.localIdentifier
+            created.value = request.placeholderForCreatedAsset?.localIdentifier
             if let placeholder = request.placeholderForCreatedAsset {
                 PHAssetCollectionChangeRequest(for: album)?.addAssets([placeholder] as NSArray)
             }
         }
 
-        guard let identifier else { throw PhotoStoreError.notFound }
+        guard let identifier = created.value else { throw PhotoStoreError.notFound }
         return identifier
     }
 
@@ -63,14 +63,20 @@ struct PhotosLibraryStore: PhotoStore {
             return existing
         }
 
-        var identifier: String?
+        let created = Identifier()
         try await PHPhotoLibrary.shared().performChanges {
-            identifier = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
+            created.value = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
                 .placeholderForCreatedAssetCollection.localIdentifier
         }
-        guard let identifier,
+        guard let identifier = created.value,
               let album = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [identifier], options: nil).firstObject
         else { throw PhotoStoreError.notFound }
         return album
     }
+}
+
+/// Carries the placeholder's identifier out of `performChanges`, whose block may run on another
+/// thread: a captured `var` can't be mutated there. PhotoKit runs the block once, before returning.
+private final class Identifier: @unchecked Sendable {
+    var value: String?
 }

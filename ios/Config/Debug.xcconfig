@@ -1,0 +1,7 @@
+// Local development: the API from `cargo run -- serve` on this Mac (the simulator reaches it as localhost).
+// `//` starts a comment in xcconfig files, hence the $() in the URL.
+EVERYDAY_API_URL = http:/$()/localhost:8000
+
+// Crash reports. Empty = Sentry off. CI passes the real one (SENTRY_DSN=... on the xcodebuild line);
+// write it as https:/$()/<key>@<host>/<project> if you put it here.
+SENTRY_DSN =

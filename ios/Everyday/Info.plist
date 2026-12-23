@@ -21,19 +21,26 @@
 	<string>Everyday reads photos you choose to import, and plays back tracks stored in your library.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Everyday saves your daily photos to an album in your library.</string>
-	<key>EverydayAPIURL</key><string>http://localhost:8000</string>
-	<key>CloudKitContainer</key><string>iCloud.io.everyday.app</string>
+	<key>EverydayAPIURL</key><string>$(EVERYDAY_API_URL)</string>
+	<key>SentryDSN</key><string>$(SENTRY_DSN)</string>
+	<key>ITSAppUsesNonExemptEncryption</key><false/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<!-- Debug builds talk to a local server over http; everything else is https -->
+		<key>NSAllowsLocalNetworking</key><true/>
+	</dict>
+	<key>CloudKitContainer</key><string>iCloud.land.procrastination.everyday</string>
 	<key>GoogleClientID</key><string></string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
 			<key>CFBundleURLSchemes</key>
 			<!-- Replace with your reversed Google iOS client ID (com.googleusercontent.apps.XXXX) -->
-			<array><string>io.everyday.app.oauth</string></array>
+			<array><string>land.procrastination.everyday.oauth</string></array>
 		</dict>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>io.everyday.app.join</string>
+			<string>land.procrastination.everyday.join</string>
 			<key>CFBundleURLSchemes</key>
 			<!-- everyday://join/ABCD-EFGH, the join page's fallback when a Universal Link didn't open the app -->
 			<array><string>everyday</string></array>

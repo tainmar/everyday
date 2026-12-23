@@ -79,7 +79,9 @@ struct TrackEditorView: View {
                         Picker("Store photos in", selection: $track.storage) {
                             Text("Apple Photos").tag(StorageKind.photos)
                             Text("iCloud").tag(StorageKind.icloud)
-                            Text("Google Drive").tag(StorageKind.googleDrive)
+                            if Config.googleClientID != nil || track.storage == .googleDrive {
+                                Text("Google Drive").tag(StorageKind.googleDrive)
+                            }
                             Text("Everyday Cloud").tag(StorageKind.everydayCloud)
                         }
                         .disabled(track.isShared)

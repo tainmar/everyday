@@ -9,6 +9,8 @@ final class AppModel {
     private(set) var tracks: [Track] = []
     private(set) var photos: [UUID: [Photo]] = [:]
     private(set) var isSyncing = false
+    /// Photos taken on this phone that haven't reached their storage and the server yet.
+    private(set) var pendingUploads = 0
     /// People on each shared track, loaded when a shared track is opened.
     private(set) var members: [UUID: [Member]] = [:]
     /// An invite opened from a link, waiting for the user to accept or dismiss it.
@@ -49,6 +51,7 @@ final class AppModel {
         await run {
             try await self.api.deleteAccount()
             for track in self.tracks { await LocalCache.shared.removeAll(track: track.id) }
+            await self.outbox.removeAll()
             self.forgetSession()
         }
     }
@@ -70,12 +73,12 @@ final class AppModel {
         defer { isSyncing = false }
 
         await run {
-            await self.outbox.flush(api: self.api)
             self.user = try await self.api.me()
             self.tracks = try await self.api.tracks().sorted { $0.position < $1.position }
             for track in self.tracks {
                 self.photos[track.id] = Playback.ordered(try await self.api.allPhotos(in: track.id))
             }
+            await self.flushOutbox()
             try await self.drainInbox()
             await self.rescheduleReminders()
         }
@@ -311,36 +314,79 @@ final class AppModel {
         Day(Date(), in: track.timeZone)
     }
 
-    /// Adds a photo to the day (never replaces one), stores the pixels where the track wants them,
-    /// records it on the server, caches a playback copy and computes alignment. Network failures
-    /// park the capture in the outbox; its client-generated ID makes the later retry idempotent.
+    /// Adds a photo to the day (never replaces one). The full-resolution JPEG goes to the outbox on
+    /// disk before anything else, so no failure after this point loses the picture: storing it in the
+    /// track's storage and recording it on the server are each retried until they succeed (the
+    /// client-generated ID makes retries idempotent). Only a definitive server refusal drops it.
     func capture(_ image: UIImage, for track: Track, on day: Day, source: PhotoSource, capturedAt: Date = Date(), id: UUID = UUID()) async {
         guard let jpeg = image.jpegData(compressionQuality: 0.9) else { return }
-
-        await run {
+        let pending = PendingCapture(id: id, track: track.id, day: day, capturedAt: capturedAt, source: source)
+        do {
+            try await outbox.add(pending, jpeg: jpeg)
             try await LocalCache.shared.store(jpeg, photo: id, track: track.id)
-            NotificationScheduler.cancel(track: track.id, day: day)
+        } catch {
+            lastError = error.localizedDescription
+            return
+        }
+        NotificationScheduler.cancel(track: track.id, day: day)
+        await deliver(pending, to: track, now: true)
+        pendingUploads = await outbox.count()
+    }
 
+    private func flushOutbox() async {
+        for pending in await outbox.all() where pending.isDue() {
+            guard let track = tracks.first(where: { $0.id == pending.track }) else {
+                // The track may be in Recently Deleted and come back, so wait well past that window...
+                if pending.capturedAt < Date().addingTimeInterval(-30 * 86_400) { await outbox.remove(pending.id) }
+                continue
+            }
+            await deliver(pending, to: track, now: false)
+        }
+        pendingUploads = await outbox.count()
+    }
+
+    /// One attempt at the remaining steps of a pending capture. Errors are reported only for the
+    /// photo just taken; background retries stay quiet until they succeed or are refused.
+    private func deliver(_ pending: PendingCapture, to track: Track, now: Bool) async {
+        var pending = pending
+        do {
+            let jpeg = try await outbox.jpeg(for: pending.id)
             let isCloud = track.storage == .everydayCloud
-            let reference = isCloud ? nil : try await PhotoStores.store(for: track.storage, api: self.api)
-                .save(jpeg, photo: id, track: track, day: day, capturedAt: capturedAt)
-            let pending = PendingCapture(
-                id: id, track: track.id, day: day, capturedAt: capturedAt, source: source,
-                jpeg: isCloud ? jpeg : nil, deviceRef: reference
+            if !isCloud && pending.deviceRef == nil {
+                pending.deviceRef = try await PhotoStores.store(for: track.storage, api: api)
+                    .save(jpeg, photo: pending.id, track: track, day: pending.day, capturedAt: pending.capturedAt)
+                // Saved before the upload, so a retry never puts a second copy in the person's library...
+                try await outbox.update(pending)
+            }
+            let saved = try await api.createPhoto(
+                id: pending.id, track: track.id, takenOn: pending.day, capturedAt: pending.capturedAt,
+                source: pending.source, jpeg: isCloud ? jpeg : nil, deviceRef: isCloud ? nil : pending.deviceRef
             )
-
-            do {
-                var saved = try await pending.send(api: self.api)
-                self.replace(saved)
-                if let alignment = await LandmarkDetector.detect(in: image, subject: track.subject) {
-                    saved = try await self.api.updateAlignment(alignment, photo: saved.id, track: track.id)
-                    self.replace(saved)
-                }
-            } catch let error as URLError {
-                await self.outbox.park(pending)
-                throw error
+            await outbox.remove(pending.id)
+            replace(saved)
+            await align(saved, in: track)
+        } catch let error as APIError where error.isUnauthorized {
+            forgetSession()
+        } catch let error as APIError where PendingCapture.refusedForGood(error.status) {
+            await outbox.remove(pending.id)
+            lastError = error.localizedDescription
+        } catch {
+            pending.attempts += 1
+            pending.nextAttemptAt = Date().addingTimeInterval(pending.backoff(after: error))
+            try? await outbox.update(pending)
+            if now && !(error is URLError) {
+                lastError = "\(error.localizedDescription) The photo is saved on this iPhone and Everyday will keep trying."
             }
         }
+    }
+
+    private func align(_ photo: Photo, in track: Track) async {
+        guard photo.alignment == nil,
+              let image = await LocalCache.shared.image(photo: photo.id, track: track.id),
+              let alignment = await LandmarkDetector.detect(in: image, subject: track.subject),
+              let updated = try? await api.updateAlignment(alignment, photo: photo.id, track: track.id)
+        else { return }
+        replace(updated)
     }
 
     func setAlignment(_ alignment: Alignment?, for photo: Photo) async {
@@ -393,54 +439,81 @@ final class AppModel {
     }
 }
 
-/// A capture the server hasn't acknowledged yet. The pixels are already safe in the local cache
-/// (and in the track's storage, for non-cloud tracks).
-struct PendingCapture: Codable {
+/// A photo taken on this phone that hasn't fully landed yet. Its full-resolution JPEG sits next to
+/// the outbox index until the server has the record (and, for cloud tracks, the pixels).
+struct PendingCapture: Codable, Identifiable {
     let id: UUID
     let track: UUID
     let day: Day
     let capturedAt: Date
     let source: PhotoSource
-    let jpeg: Data?
-    let deviceRef: String?
+    /// Set once the pixels are in the track's own storage (Photos, iCloud, Drive).
+    var deviceRef: String?
+    var attempts = 0
+    var nextAttemptAt = Date.distantPast
 
-    func send(api: APIClient) async throws -> Photo {
-        try await api.createPhoto(
-            id: id, track: track, takenOn: day, capturedAt: capturedAt, source: source,
-            jpeg: jpeg, deviceRef: deviceRef
-        )
+    func isDue(at date: Date = Date()) -> Bool { nextAttemptAt <= date }
+
+    /// The track is gone, this person left it, the ID belongs to another track, or the server says
+    /// the request itself is invalid. Retrying can't change any of those answers.
+    static func refusedForGood(_ status: Int) -> Bool {
+        [403, 404, 409, 410, 422].contains(status)
+    }
+
+    /// Offline is retried at every sync; anything else backs off up to an hour.
+    func backoff(after error: Error) -> TimeInterval {
+        guard !(error is URLError) else { return 0 }
+        return min(30 * pow(2, Double(min(attempts, 10))), 3600)
     }
 }
 
+/// Durable queue of pending captures, in Application Support (never purged by the system).
 actor Outbox {
-    private let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("outbox.json")
+    private let root: URL
+    private var index: URL { root.appendingPathComponent("index.json") }
 
-    func park(_ capture: PendingCapture) {
-        var pending = load().filter { $0.id != capture.id }
+    init() {
+        root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("outbox", isDirectory: true)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    func add(_ capture: PendingCapture, jpeg: Data) throws {
+        try jpeg.write(to: file(for: capture.id), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try update(capture)
+    }
+
+    func update(_ capture: PendingCapture) throws {
+        var pending = all().filter { $0.id != capture.id }
         pending.append(capture)
-        save(pending)
+        try save(pending)
     }
 
-    func flush(api: APIClient) async {
-        var remaining: [PendingCapture] = []
-        for capture in load() {
-            do {
-                _ = try await capture.send(api: api)
-            } catch is URLError {
-                remaining.append(capture)
-            } catch {
-                // The server rejected it for good (track deleted, etc.); keep the local copy only...
-            }
-        }
-        save(remaining)
+    func remove(_ id: UUID) {
+        try? save(all().filter { $0.id != id })
+        try? FileManager.default.removeItem(at: file(for: id))
     }
 
-    private func load() -> [PendingCapture] {
-        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([PendingCapture].self, from: $0) } ?? []
+    func removeAll() {
+        try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
 
-    private func save(_ pending: [PendingCapture]) {
-        try? JSONEncoder().encode(pending).write(to: file, options: .atomic)
+    func jpeg(for id: UUID) throws -> Data {
+        try Data(contentsOf: file(for: id))
+    }
+
+    func all() -> [PendingCapture] {
+        (try? Data(contentsOf: index)).flatMap { try? JSONDecoder().decode([PendingCapture].self, from: $0) } ?? []
+    }
+
+    func count() -> Int { all().count }
+
+    private func file(for id: UUID) -> URL {
+        root.appendingPathComponent("\(id.uuidString).jpg")
+    }
+
+    private func save(_ pending: [PendingCapture]) throws {
+        try JSONEncoder().encode(pending).write(to: index, options: .atomic)
     }
 }

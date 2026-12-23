@@ -29,6 +29,13 @@ pub struct NewTrack {
     #[fill(skip)]
     #[serde(default)]
     pub position: i32,
+    #[fill(skip)]
+    #[serde(default = "alerts_on")]
+    pub notify_new_photos: bool,
+}
+
+fn alerts_on() -> bool {
+    true
 }
 
 /// Track settings (owner only) and personal settings (anyone on the track) share one endpoint, so
@@ -122,7 +129,7 @@ pub async fn store(
     }
 
     let id = input.id.unwrap_or_else(laravel::str::uuid7);
-    let (reminder, position) = (input.reminder.clone(), input.position);
+    let (reminder, position, notify_new_photos) = (input.reminder.clone(), input.position, input.notify_new_photos);
     // One transaction, so a crash between the two inserts can't leave a track with no owner row...
     let created = db::transaction(async |_| {
         let track = create!(Track {
@@ -136,6 +143,7 @@ pub async fn store(
             user: &user,
             reminder,
             position,
+            notify_new_photos,
         })
         .await?;
         Ok(track)

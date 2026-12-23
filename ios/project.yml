@@ -1,17 +1,21 @@
 # Generate the Xcode project with: brew install xcodegen && xcodegen
 name: Everyday
 options:
-  bundleIdPrefix: io.everyday
+  bundleIdPrefix: land.procrastination
   deploymentTarget:
     iOS: "17.0"
 packages:
   EverydayKit:
     path: EverydayKit
+  Sentry:
+    url: https://github.com/getsentry/sentry-cocoa
+    from: "9.0.0"
 settings:
   base:
     DEVELOPMENT_TEAM: ""            # set your Apple team ID
+    CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    CURRENT_PROJECT_VERSION: "1"    # CI overrides this with the build number for TestFlight
 targets:
   Everyday:
     type: application
@@ -19,11 +23,18 @@ targets:
     sources: [Everyday]
     dependencies:
       - package: EverydayKit
+      - package: Sentry
+        product: Sentry
+    configFiles:
+      Debug: Config/Debug.xcconfig
+      Release: Config/Release.xcconfig
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.everyday.app
+        PRODUCT_BUNDLE_IDENTIFIER: land.procrastination.everyday
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_ENTITLEMENTS: Everyday/Everyday.entitlements
         INFOPLIST_FILE: Everyday/Info.plist
         GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor

@@ -180,11 +180,12 @@ final class GoogleAuth: NSObject, ASWebAuthenticationPresentationContextProvidin
         }
     }
 
-    private static func reversed(_ clientID: String) -> String {
+    // Pure helpers, called from nonisolated code: they must not inherit the type's @MainActor...
+    private nonisolated static func reversed(_ clientID: String) -> String {
         clientID.split(separator: ".").reversed().joined(separator: ".")
     }
 
-    private static func randomVerifier() -> String {
+    private nonisolated static func randomVerifier() -> String {
         var bytes = [UInt8](repeating: 0, count: 32)
         _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
         return Data(bytes).base64URLEncoded
