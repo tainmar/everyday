@@ -9,15 +9,17 @@ use laravel::model::{create, row, update};
 use laravel::prelude::*;
 use laravel::storage;
 use laravel::str::Uuid;
-use laravel::time::civil::Date;
+use laravel::time::{Timestamp, civil::Date};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 
-use crate::models::{AccessToken, Export, ExportPhoto, ExportStatus, Photo, Track, User};
+use crate::models::{AccessToken, Alignment, Export, ExportPhoto, ExportStatus, Photo, Track, User};
 
 pub const LIFETIME_HOURS: i64 = 24;
 pub const MAX_PICTURES: usize = 5000;
 const MAX_OPEN_EXPORTS: u64 = 20;
+/// Railway cuts a request after 15 minutes: this much gets through at 5 Mbit/s.
+const MAX_ZIP_BYTES: i64 = 500_000_000;
 
 // Not a doc comment: this is also an MCP argument, and agents would read it as its description...
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -129,6 +131,52 @@ pub async fn progress(export: &Export) -> laravel::Result<Progress> {
     .select_one_as()
     .await?;
     Ok(progress.unwrap_or_default())
+}
+
+/// A picture that can be downloaded now. Its position counts the whole export, including pictures that
+/// are missing or were deleted since, so it never changes from one download to the next.
+#[derive(db::FromRow)]
+pub struct Picture {
+    pub position: i64,
+    pub path: String,
+    pub byte_size: i64,
+    pub taken_on: Date,
+    pub captured_at: Timestamp,
+    pub alignment: Option<Alignment>,
+    pub note: Option<String>,
+}
+
+/// In playback order, the order `create` stored them in.
+pub async fn pictures(export: &Export) -> laravel::Result<Vec<Picture>> {
+    db::query!(
+        "SELECT * FROM (
+             SELECT ROW_NUMBER() OVER (ORDER BY export_photos.id) AS position,
+                    COALESCE(photos.blob_path, export_photos.path) AS path,
+                    COALESCE(export_photos.byte_size, photos.byte_size, 0) AS byte_size,
+                    photos.taken_on, photos.captured_at, photos.alignment, photos.note, photos.deleted_at
+             FROM export_photos JOIN photos ON photos.id = export_photos.photo_id
+             WHERE export_photos.export_id = {export.id}
+         ) AS pictures
+         WHERE path IS NOT NULL AND deleted_at IS NULL
+         ORDER BY position"
+    )
+    .select_as()
+    .await
+}
+
+/// Splits an export into zips small enough to download in one request.
+pub fn zips(pictures: &[Picture]) -> Vec<&[Picture]> {
+    let mut size = pictures.first().map_or(0, |first| first.byte_size);
+    pictures
+        .chunk_by(|_, next| {
+            size += next.byte_size;
+            let fits = size <= MAX_ZIP_BYTES;
+            if !fits {
+                size = next.byte_size;
+            }
+            fits
+        })
+        .collect()
 }
 
 pub fn status(export: &Export, progress: &Progress) -> ExportStatus {

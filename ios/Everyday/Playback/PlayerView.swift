@@ -11,18 +11,16 @@ struct PlayerView: View {
     @State private var isPlaying = false
     @State private var aligned = true
     @State private var mode = PlaybackMode.everyPhoto
+    @State private var shape = VideoShape.photo
+    @State private var showsDates = false
     @State private var video: URL?
     @State private var videoProgress: Double?
     @State private var frames = FrameCache()
 
-    /// Live preview renders small; the video renders full size, one frame at a time.
-    private let previewCanvas = CGSize(width: 540, height: 720)
-    private let videoCanvas = CGSize(width: 1080, height: 1440)
-
     private var all: [Photo] { model.photos[track.id] ?? [] }
     private var photos: [Photo] { Playback.frames(all, mode: mode) }
     private var hasSeveralPerDay: Bool { Playback.dayCount(all) < all.count }
-    private var look: Look { Look(fps: fps, aligned: aligned, mode: mode) }
+    private var look: Look { Look(fps: fps, aligned: aligned, mode: mode, shape: shape, showsDates: showsDates) }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -31,7 +29,7 @@ struct PlayerView: View {
                 if let current {
                     Image(uiImage: current).resizable().scaledToFit()
                 }
-                if photos.indices.contains(index) {
+                if !showsDates, photos.indices.contains(index) {
                     Text(label(for: photos[index]))
                         .font(.caption.monospacedDigit())
                         .padding(6)
@@ -39,7 +37,7 @@ struct PlayerView: View {
                         .padding(8)
                 }
             }
-            .aspectRatio(3 / 4, contentMode: .fit)
+            .aspectRatio(shape.preview, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: 16))
 
             HStack(spacing: 16) {
@@ -72,8 +70,6 @@ struct PlayerView: View {
                 .pickerStyle(.segmented)
             }
 
-            Toggle("Line up faces", isOn: $aligned)
-
             if let videoProgress {
                 ProgressView(value: videoProgress) { Text("Making the video… Keep Everyday open.") }
             } else if let video {
@@ -86,6 +82,16 @@ struct PlayerView: View {
         }
         .padding()
         .navigationTitle(track.name)
+        .toolbar {
+            Menu("Options", systemImage: "slider.horizontal.3") {
+                Picker("Shape", selection: $shape) {
+                    Text("Photo (3:4)").tag(VideoShape.photo)
+                    Text("Full screen (9:16)").tag(VideoShape.fullScreen)
+                }
+                Toggle("Line up faces", isOn: $aligned)
+                Toggle("Show dates in the video", isOn: $showsDates)
+            }
+        }
         .task(id: Position(index: index, look: look)) { await show(index) }
         .task(id: isPlaying) { await play() }
         .onChange(of: mode) { index = 0 }
@@ -106,16 +112,19 @@ struct PlayerView: View {
     }
 
     private func preview(_ photo: Photo) async -> UIImage? {
-        let key = "\(photo.id) \(aligned)"
+        let key = "\(photo.id) \(aligned) \(shape) \(showsDates)"
         if let hit = frames.image(for: key) { return hit }
-        guard let image = await render(photo, canvas: previewCanvas, aligned: aligned) else { return nil }
+        guard let image = await render(photo, canvas: shape.preview, look: look) else { return nil }
         frames.store(image, for: key)
         return image
     }
 
-    private func render(_ photo: Photo, canvas: CGSize, aligned: Bool) async -> UIImage? {
+    private func render(_ photo: Photo, canvas: CGSize, look: Look) async -> UIImage? {
         guard let source = await model.frame(for: photo, in: track) else { return nil }
-        return FrameRenderer.render(source, alignment: photo.alignment, track: track, canvas: canvas, aligned: aligned)
+        return FrameRenderer.render(
+            source, alignment: photo.alignment, track: track, canvas: canvas,
+            aligned: look.aligned, caption: look.showsDates ? photo.takenOn.text : nil
+        )
     }
 
     private func play() async {
@@ -133,9 +142,9 @@ struct PlayerView: View {
         Task {
             let made = await model.run {
                 try await ScreenAwake.during {
-                    try await VideoExporter.export(count: photos.count, size: videoCanvas, fps: Int32(look.fps)) { index in
+                    try await VideoExporter.export(count: photos.count, size: look.shape.video, fps: Int32(look.fps)) { index in
                         videoProgress = Double(index) / Double(photos.count)
-                        return await render(photos[index], canvas: videoCanvas, aligned: look.aligned)
+                        return await render(photos[index], canvas: look.shape.video, look: look)
                     }
                 }
             }
@@ -150,6 +159,19 @@ private struct Look: Equatable {
     let fps: Int
     let aligned: Bool
     let mode: PlaybackMode
+    let shape: VideoShape
+    let showsDates: Bool
+}
+
+/// Live preview renders small; the video renders full size, one frame at a time.
+private enum VideoShape {
+    /// 3:4, like the photos.
+    case photo
+    /// 9:16, for stories and reels: the photo's sides are cut.
+    case fullScreen
+
+    var preview: CGSize { CGSize(width: 540, height: self == .photo ? 720 : 960) }
+    var video: CGSize { CGSize(width: preview.width * 2, height: preview.height * 2) }
 }
 
 private struct Position: Equatable {

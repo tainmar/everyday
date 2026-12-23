@@ -8,6 +8,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.foreign_uuid("photo_id").constrained().cascade_on_delete();
             // A temporary copy sent by the phone. Null when the server already has the image...
             table.string("path").nullable();
+            table.big_integer("byte_size").nullable();
             // The phone could not find the image either...
             table.boolean("is_missing").default(false);
 

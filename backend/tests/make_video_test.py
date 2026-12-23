@@ -6,12 +6,11 @@ finished video that the dots sit on the guides in every frame. Needs ffmpeg and 
 
 import json
 import math
+import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -40,11 +39,11 @@ class MakeVideo(unittest.TestCase):
             # A phone stores the sensor's picture and notes "turn it clockwise to look at it".
             image = image.transpose(Image.Transpose.ROTATE_90)
             exif[0x0112] = orientation
-        path = self.folder / f"{index}.jpg"
-        image.save(path, quality=95, exif=exif)
+        file = f"photos/{index:05}_2025-03-{index:02}.jpg"
+        (self.folder / "photos").mkdir(exist_ok=True)
+        image.save(self.folder / file, quality=95, exif=exif)
         return {
-            "file": f"{index:05}_2025-03-{index:02}.jpg",
-            "url": str(path),
+            "file": file,
             "taken_on": f"2025-03-{index:02}",
             "alignment": {
                 "left_eye": dict(zip("xy", left)),
@@ -55,13 +54,12 @@ class MakeVideo(unittest.TestCase):
         }
 
     def make(self, frames, *options, subject="person"):
-        manifest = self.folder / "manifest.json"
-        manifest.write_text(
-            json.dumps({"track": {"name": "Me", "subject": subject, "guides": GUIDES}, "frames": frames, "waiting": 0})
+        (self.folder / "photos.json").write_text(
+            json.dumps({"track": {"name": "Me", "subject": subject, "guides": GUIDES}, "frames": frames})
         )
         video = self.folder / "video.mp4"
         run = subprocess.run(
-            [sys.executable, SCRIPT, manifest, "-o", video, "--size", f"{WIDTH}x{HEIGHT}", *options],
+            [sys.executable, SCRIPT, self.folder, "-o", video, "--size", f"{WIDTH}x{HEIGHT}", *options],
             capture_output=True, text=True,
         )
         self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
@@ -112,56 +110,27 @@ class MakeVideo(unittest.TestCase):
 
     def test_an_unreadable_picture_is_skipped_and_reported(self):
         broken = self.frame(2, (0.4, 0.4), (0.6, 0.4))
-        Path(broken["url"]).write_bytes(b"not a picture")
+        (self.folder / broken["file"]).write_bytes(b"not a picture")
         output, images = self.make([self.frame(1, (0.4, 0.4), (0.6, 0.4)), broken], "--dates")
         self.assertEqual(len(images), 1)
         self.assertIn("Skipped 2025-03-02", output)
 
-    def test_expired_links_and_cut_downloads_lose_nothing(self):
-        frames = [self.frame(index, (0.4, 0.4), (0.6, 0.4)) for index in range(1, 5)]
-        pictures = {f"/{index}": Path(frame["url"]).read_bytes() for index, frame in enumerate(frames)}
-        manifests, cut = [], []
-
-        class Server(BaseHTTPRequestHandler):
-            def do_GET(self):
-                path, _, link = self.path.partition("?")
-                status, body = 200, pictures.get(path)
-                if path == "/manifest":
-                    manifests.append(1)
-                    links = [
-                        {**frame, "url": f"http://{self.headers['Host']}/{index}?{len(manifests)}"}
-                        for index, frame in enumerate(frames)
-                    ]
-                    track = {"name": "Me", "subject": "person", "guides": GUIDES}
-                    body = json.dumps({"track": track, "frames": links}).encode()
-                elif link == "1" and path in ("/2", "/3"):
-                    status, body = 403, b""
-                self.send_response(status)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                if path == "/1" and not cut:
-                    cut.append(1)
-                    body = body[: len(body) // 2]
-                self.wfile.write(body)
-
-            def log_message(self, *_):
-                pass
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-
-        video = self.folder / "video.mp4"
-        run = subprocess.run(
-            [sys.executable, SCRIPT, f"http://127.0.0.1:{server.server_port}/manifest", "-o", video, "--size", "90x120"],
-            capture_output=True, text=True,
-        )
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn("4 pictures", run.stdout)
-        self.assertNotIn("Skipped", run.stdout)
-        self.assertEqual(len(manifests), 2)
+    def test_a_zip_left_packed_is_reported(self):
+        frames = [self.frame(index, (0.4, 0.4), (0.6, 0.4)) for index in range(1, 4)]
+        (self.folder / frames[1]["file"]).unlink()
+        output, images = self.make(frames)
+        self.assertEqual(len(images), 2)
+        self.assertIn("1 of 3 pictures are not here", output)
         self.assertEqual([file.name for file in self.folder.glob("*.mp4")], ["video.mp4"])
+
+    def test_it_works_from_the_unpacked_folder(self):
+        self.make([self.frame(1, (0.4, 0.4), (0.6, 0.4))])
+        script = shutil.copy(SCRIPT, self.folder)
+        elsewhere = self.folder / "elsewhere"
+        elsewhere.mkdir()
+        run = subprocess.run([sys.executable, script, "--size", "90x120"], cwd=elsewhere, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+        self.assertTrue((elsewhere / "timelapse.mp4").exists())
 
     def test_music_is_looped_to_the_length_of_the_video(self):
         song = self.folder / "song.wav"

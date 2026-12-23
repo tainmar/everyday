@@ -35,6 +35,7 @@ pub async fn update(
     let path = file.store_as(export.directory(), format!("{}.jpg", photo.id)).await?;
     update!(frame {
         path: Some(path.clone()),
+        byte_size: Some(file.size() as i64),
         is_missing: false,
     })
     .await?;

@@ -22,22 +22,31 @@ claude mcp add --transport http everyday https://<host>/api/mcp --header "Author
 | `list_photos` | A track's photos in order: day, time, note |
 | `view_photos` | Shows up to 6 pictures, reduced |
 | `export_photos` | Prepares a period for download: one picture per day (default) or all of them |
-| `get_export` | Progress, then the manifest link and the command that makes the video |
+| `get_export` | Progress, then links to the zip files |
 
 Unless a track is on Everyday Cloud, its pictures are on the person's phone. `export_photos` then
 sends them a request, and nothing is available until they approve it in the app. Ask them to do so
 instead of polling. An export is erased after 24 hours, or as soon as the person stops it.
 
-The manifest is JSON, reachable without the key: `frames`, in playback order, each with `url`,
-`taken_on`, `captured_at`, `note` and `alignment` (eye positions as fractions of the upright picture),
-plus the track's `guides`. To get an MP4 with the face held in place, as in the app:
+A finished export is one or more zips of up to about 500 MB, downloadable without the key, so share the
+links with nobody but the person. Unpack them all into one folder:
 
 ```bash
-curl -fsSLO https://<host>/api/make-video.py
-python3 make-video.py "$MANIFEST_URL" -o timelapse.mp4 --fps 12 --dates --music song.mp3
+curl -fsSo part.zip "$ZIP_URL" && python3 -m zipfile -e part.zip everyday    # once per zip
 ```
 
-It needs ffmpeg and Pillow. Any other tool can use the manifest directly.
+- `photos/` holds the pictures, numbered in playback order: `00001_2025-03-14.jpg`. A missing number is a
+  picture that was deleted, or that the phone could not find. A track on Everyday Cloud gives the
+  originals, any other track 1440-pixel copies.
+- `photos.json` lists them in the same order: `frames`, each with `file`, `taken_on`, `captured_at`, `note`
+  and `alignment` (eye positions as fractions of the upright picture), plus the track's `guides`.
+- `make-video.py` makes an MP4 with the face held in place, as in the app. It needs ffmpeg and Pillow:
+
+```bash
+python3 everyday/make-video.py -o timelapse.mp4 --fps 12 --dates --music song.mp3
+```
+
+A download that stops halfway fails instead of leaving a zip that looks complete: start that zip again.
 
 ## Importing photos: REST
 

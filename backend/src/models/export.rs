@@ -56,6 +56,7 @@ pub struct ExportPhoto {
     pub export_id: Uuid,
     pub photo_id: Uuid,
     pub path: Option<String>,
+    pub byte_size: Option<i64>,
     #[default]
     pub is_missing: bool,
 

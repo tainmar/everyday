@@ -1,16 +1,22 @@
-use std::io::Cursor;
+use std::collections::HashMap;
+use std::io::{Cursor, Read};
 
 use app::exports;
+use app::http::handlers::export_zips::{self, Range};
 use app::models::{AccessToken, Alignment, Export, Photo, Point, TokenKind, Track, User};
 use app::services::push::Push;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
+use laravel::axum::body::to_bytes;
+use laravel::http::IntoResponse;
 use laravel::http::client::Attachment;
 use laravel::model::update;
 use laravel::storage;
+use laravel::str::Uuid;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::Value;
+use zip::ZipArchive;
 
 async fn agent_of(user: &User) -> laravel::Result<String> {
     Ok(AccessToken::issue(user, TokenKind::ApiKey, "Claude").await?.plaintext)
@@ -65,6 +71,31 @@ fn jpeg(width: u32, height: u32) -> Attachment {
         .write_to(&mut bytes, image::ImageFormat::Jpeg)
         .unwrap();
     Attachment::from_data(bytes.into_inner(), "copy.jpg")
+}
+
+async fn unzip(app: &Application, url: &Value) -> HashMap<String, Vec<u8>> {
+    let path = path_of(url);
+    app.get(&path).await.assert_ok();
+
+    // The test client only gives text, so the bytes come straight from the handler...
+    let parts: Vec<&str> = path.split(['/', '?']).collect();
+    let export = Export::find_or_fail(parts[4].parse::<Uuid>().unwrap()).await.unwrap();
+    let range = Range {
+        first: parts[6].parse().unwrap(),
+        last: parts[7].parse().unwrap(),
+    };
+    let download = export_zips::show(export, Params(range)).await.unwrap().into_response();
+    let bytes = to_bytes(download.into_http().into_body(), usize::MAX).await.unwrap();
+
+    let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut files = HashMap::new();
+    for index in 0..zip.len() {
+        let mut file = zip.by_index(index).unwrap();
+        let mut contents = Vec::new();
+        file.read_to_end(&mut contents).unwrap();
+        files.insert(file.name().unwrap().into_owned(), contents);
+    }
+    files
 }
 
 fn path_of(url: &Value) -> String {
@@ -223,7 +254,7 @@ async fn a_cloud_track_exports_at_once(app: Application) -> laravel::Result<()> 
         })
     })
     .await?;
-    let best = photos[1].blob_path.as_deref().unwrap().rsplit('/').next().unwrap();
+    let best = photos[1].blob_path.as_deref().unwrap();
 
     let export = ask(
         &app,
@@ -236,16 +267,19 @@ async fn a_cloud_track_exports_at_once(app: Application) -> laravel::Result<()> 
     assert_eq!(export["pictures"], 2);
 
     // No key: the link itself is the credential.
-    let manifest = app.get(path_of(&export["manifest_url"])).await;
-    manifest
-        .assert_ok()
-        .assert_json_count_at("frames", 2)
-        .assert_json_path("frames.0.file", "00001_2025-03-14.png")
-        .assert_json_path("frames.0.alignment.confidence", 0.9)
-        .assert_json_path("track.guides.center_x", 0.5);
-    assert!(manifest.json()["frames"][0]["url"].as_str().unwrap().contains(best));
+    assert_eq!(export["zips"].as_array().unwrap().len(), 1);
+    assert_eq!(export["zips"][0]["pictures"], 2);
+    let files = unzip(&app, &export["zips"][0]["url"]).await;
+    let listing: Value = serde_json::from_slice(&files["photos.json"])?;
+    assert_eq!(listing["frames"].as_array().unwrap().len(), 2);
+    assert_eq!(listing["frames"][0]["file"], "photos/00001_2025-03-14.png");
+    assert_eq!(listing["frames"][0]["alignment"]["confidence"], 0.9);
+    assert_eq!(listing["track"]["guides"]["center_x"], 0.5);
+    assert_eq!(files["photos/00001_2025-03-14.png"], storage::get(best).await?);
+    assert!(files.contains_key("photos/00002_2025-03-15.png"));
+    assert!(files.contains_key("make-video.py"));
     app.get(format!(
-        "/api/v1/exports/{}/manifest",
+        "/api/v1/exports/{}/zip/1/2",
         export["export_id"].as_str().unwrap()
     ))
     .await
@@ -273,6 +307,55 @@ async fn a_cloud_track_exports_at_once(app: Application) -> laravel::Result<()> 
 }
 
 #[laravel::test]
+async fn a_large_export_comes_in_several_zips_that_fit_together(app: Application) -> laravel::Result<()> {
+    storage::fake("local")?;
+    let track = Track::factory().on_server().create().await?;
+    let user = User::find_or_fail(track.user_id).await?;
+    let key = agent_of(&user).await?;
+    for day in ["2025-03-14", "2025-03-15", "2025-03-16", "2025-03-17"] {
+        upload(&app, &track, &user, day).await;
+    }
+    update!(track.photos() {
+        byte_size: Some(200_000_000)
+    })
+    .await?;
+
+    let export = ask(&app, &key, "export_photos", json!({ "track_id": track.id })).await;
+    let zips = export["zips"].as_array().unwrap();
+    assert_eq!(zips.len(), 2);
+    assert_eq!(zips[0]["pictures"], 2);
+
+    // Deleted between the two downloads: it's gone from the listing, and nothing else is renamed...
+    let mut deleted = track.photos().order_by(Photo::taken_on).first_or_fail().await?;
+    update!(deleted {
+        deleted_at: Some(laravel::now().timestamp())
+    })
+    .await?;
+    let first = unzip(&app, &zips[0]["url"]).await;
+    let second = unzip(&app, &zips[1]["url"]).await;
+    assert_eq!(first["photos.json"], second["photos.json"]);
+    let listing: Value = serde_json::from_slice(&second["photos.json"])?;
+    let listed: Vec<&str> = listing["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|frame| frame["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            "photos/00002_2025-03-15.png",
+            "photos/00003_2025-03-16.png",
+            "photos/00004_2025-03-17.png"
+        ]
+    );
+    assert!(first.contains_key(listed[0]) && !first.contains_key(listed[1]));
+    assert!(second.contains_key(listed[1]) && second.contains_key(listed[2]));
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn pictures_on_a_phone_leave_only_once_approved(app: Application) -> laravel::Result<()> {
     let disk = storage::fake("local")?;
     app.swap(Push::fake());
@@ -289,7 +372,7 @@ async fn pictures_on_a_phone_leave_only_once_approved(app: Application) -> larav
 
     let export = ask(&app, &key, "export_photos", json!({ "track_id": track.id })).await;
     assert_eq!(export["status"], "waiting_for_approval");
-    assert!(export["manifest_url"].is_null());
+    assert!(export["zips"].is_null());
     let sent = app.resolve::<Push>().await.sent();
     assert_eq!(sent[0].data["type"], "export.requested");
     assert_eq!(sent[0].alert.as_ref().unwrap().title, "Claude is asking for photos");
@@ -343,8 +426,9 @@ async fn pictures_on_a_phone_leave_only_once_approved(app: Application) -> larav
     assert_eq!(ready["status"], "ready");
     assert_eq!(ready["pictures_ready"], 1);
     assert_eq!(ready["pictures_not_found_on_phone"], 1);
-    let manifest = path_of(&ready["manifest_url"]);
-    app.get(&manifest).await.assert_ok().assert_json_count_at("frames", 1);
+    assert_eq!(ready["zips"][0]["pictures"], 1);
+    let zip = path_of(&ready["zips"][0]["url"]);
+    app.get(&zip).await.assert_ok();
     // Still listed on the phone, where the owner can stop it for as long as the copy exists...
     app.get("/api/v1/exports")
         .acting_as(&user)
@@ -371,7 +455,7 @@ async fn pictures_on_a_phone_leave_only_once_approved(app: Application) -> larav
     app.travel(25.hours());
     exports::purge_expired().await?;
     disk.assert_missing(&file).await;
-    app.get(&manifest).await.assert_forbidden();
+    app.get(&zip).await.assert_forbidden();
     assert_eq!(
         ask(&app, &key, "get_export", json!({ "export_id": id })).await["status"],
         "expired"

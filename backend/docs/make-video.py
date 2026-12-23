@@ -1,26 +1,20 @@
 #!/usr/bin/env python3
 """Turn an Everyday export into a timelapse video, with every face held in the same place.
 
-    python3 make-video.py MANIFEST_URL -o timelapse.mp4 --fps 12 --dates --music song.mp3
+    python3 make-video.py -o timelapse.mp4 --fps 12 --dates --music song.mp3
 
-MANIFEST_URL is the `manifest_url` that Everyday's get_export tool returns (a saved copy of the
-file works too). Needs ffmpeg and Pillow (`pip install pillow`); HEIC originals also need
-`pip install pillow-heif`. The pictures are only downloaded here, never sent anywhere.
+Works on the folder it was unpacked into, next to photos.json. An export in several zips must be
+unpacked into one folder first. Needs ffmpeg and Pillow (`pip install pillow`); HEIC originals also
+need `pip install pillow-heif`. Nothing is sent anywhere.
 """
 
 import argparse
-import http.client
-import io
 import json
 import math
 import os
 import shutil
 import subprocess
 import sys
-import threading
-import time
-import urllib.error
-import urllib.request
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
@@ -43,14 +37,17 @@ def main():
     if not shutil.which("ffmpeg"):
         sys.exit("ffmpeg is missing. Install it, then run this again.")
 
-    manifest = read_manifest(options.manifest)
-    frames = manifest["frames"]
-    if not frames:
-        sys.exit("This export has no pictures.")
-    if manifest.get("waiting"):
-        print(f"{manifest['waiting']} pictures are still on their way from the phone and won't be in the video.")
+    try:
+        with open(os.path.join(options.folder, "photos.json"), encoding="utf-8") as file:
+            export = json.load(file)
+    except FileNotFoundError:
+        sys.exit(f"No photos.json in {options.folder}. Unpack the export there first.")
+    listed = len(export["frames"])
+    export["frames"] = [frame for frame in export["frames"] if os.path.isfile(os.path.join(options.folder, frame["file"]))]
+    if len(export["frames"]) < listed:
+        print(f"{listed - len(export['frames'])} of {listed} pictures are not here. Unpack every zip of the export into this folder.")
 
-    written, skipped = write_video(manifest, options)
+    written, skipped = write_video(export, options)
     for problem in skipped[:10]:
         print(f"Skipped {problem}")
     if len(skipped) > 10:
@@ -64,7 +61,8 @@ def parse_options():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("manifest", help="the export's manifest_url, or a saved manifest file")
+    here = os.path.dirname(os.path.abspath(__file__))
+    parser.add_argument("folder", nargs="?", default=here, help="the unpacked export (default: where this script is)")
     parser.add_argument("-o", "--output", default="timelapse.mp4")
     parser.add_argument("--fps", type=float, default=12, help="pictures per second (default 12)")
     parser.add_argument("--size", type=size, default=(1080, 1440), help="WIDTHxHEIGHT (default 1080x1440)")
@@ -90,7 +88,7 @@ def size(text):
     return width // 2 * 2, height // 2 * 2
 
 
-def write_video(manifest, options):
+def write_video(export, options):
     width, height = options.size
     command = ["ffmpeg", "-y", "-loglevel", "error"]
     command += ["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}", "-r", str(options.fps), "-i", "-"]
@@ -104,7 +102,7 @@ def write_video(manifest, options):
 
     written, skipped = 0, []
     try:
-        for frame, picture in in_order(manifest, options):
+        for frame, picture in in_order(export, options):
             if isinstance(picture, Exception):
                 skipped.append(f"{frame['taken_on']}: {explain(frame, picture)}")
                 continue
@@ -120,11 +118,10 @@ def write_video(manifest, options):
     return written, skipped
 
 
-def in_order(manifest, options):
-    """Downloads and draws several pictures at once, but yields them in playback order."""
+def in_order(export, options):
+    """Draws several pictures at once, but yields them in playback order."""
     workers = min(8, (os.cpu_count() or 2) * 2)
-    remaining = iter(manifest["frames"])
-    links = Links(options.manifest)
+    remaining = iter(export["frames"])
     with ThreadPoolExecutor(workers) as pool:
         window = deque()
         while True:
@@ -132,18 +129,15 @@ def in_order(manifest, options):
                 frame = next(remaining, None)
                 if frame is None:
                     break
-                window.append((frame, pool.submit(draw, frame, manifest["track"], options, links)))
+                window.append((frame, pool.submit(draw, frame, export["track"], options)))
             if not window:
                 return
             frame, job = window.popleft()
-            error = job.exception()
-            if isinstance(error, SystemExit):
-                raise error
-            yield frame, error or job.result()
+            yield frame, job.exception() or job.result()
 
 
-def draw(frame, track, options, links):
-    picture = Image.open(io.BytesIO(links.read(frame["url"])))
+def draw(frame, track, options):
+    picture = Image.open(os.path.join(options.folder, frame["file"]))
     picture = ImageOps.exif_transpose(picture).convert("RGB")
     a, b, tx, ty = placement(frame.get("alignment"), track, picture.size, options)
 
@@ -199,55 +193,6 @@ def caption(canvas, day):
         (middle, bottom), f"{day.day} {day:%b %Y}", font=font, anchor="mm", fill="white",
         stroke_width=max(1, canvas.height // 480), stroke_fill="black",
     )
-
-
-class Links:
-    """The pictures' links last an hour; a long video asks the manifest for fresh ones."""
-
-    def __init__(self, manifest):
-        self.manifest = manifest
-        self.fresh = {}
-        self.lock = threading.Lock()
-
-    def read(self, url):
-        picture = url.split("?")[0]
-        tried = self.fresh.get(picture, url)
-        try:
-            return read(tried)
-        except urllib.error.HTTPError as error:
-            if error.code != 403:
-                raise
-        with self.lock:
-            if self.fresh.get(picture, url) == tried:
-                frames = read_manifest(self.manifest)["frames"]
-                self.fresh = {frame["url"].split("?")[0]: frame["url"] for frame in frames}
-        return read(self.fresh.get(picture, url))
-
-
-def read_manifest(source):
-    try:
-        return json.loads(read(source))
-    except urllib.error.HTTPError as error:
-        if error.code in (403, 410):
-            raise SystemExit("This export is over. Ask Everyday for a new one.") from None
-        raise
-
-
-def read(source):
-    if not source.startswith(("https://", "http://")):
-        with open(source, "rb") as file:
-            return file.read()
-    for attempt in range(4):
-        try:
-            with urllib.request.urlopen(source, timeout=60) as response:
-                return response.read()
-        except urllib.error.HTTPError as error:
-            if attempt == 3 or (error.code < 500 and error.code != 429):
-                raise
-        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError):
-            if attempt == 3:
-                raise
-        time.sleep(2**attempt)
 
 
 def explain(frame, error):

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::{Agent, previews::preview};
 use crate::exports::{self, LIFETIME_HOURS, Pictures};
-use crate::http::handlers::export_manifests;
+use crate::http::handlers::export_zips;
 use crate::http::handlers::tracks::authorize;
 use crate::models::{Export, ExportPhoto, ExportStatus, Photo, Track};
 use crate::notifications;
@@ -103,7 +103,7 @@ pub fn all() -> Vec<Tool> {
         tool::<GetExport>(
             "get_export",
             "Check an export",
-            "Check an export. Once ready, returns a manifest link (every picture's download link, day and face position) and the command that turns it into an MP4 with the faces aligned.",
+            "Check an export. Once ready, returns links to zip files holding the pictures in order, their dates, notes and face positions, and a script that turns them into an MP4 with the faces aligned.",
             true,
         ),
     ]
@@ -300,12 +300,19 @@ async fn describe(export: Export, track: &Track) -> laravel::Result<CallToolResu
             json!("The phone could not find any of these pictures. Tell the person.")
         }
         ExportStatus::Ready => {
-            let manifest = url::temporary_signed_route(export_manifests::show, LIFETIME_HOURS.hours(), export.id)?;
-            let script = url::to("/api/make-video.py");
-            answer["manifest_url"] = json!(manifest);
-            json!(format!(
-                "To make the video, run: curl -fsSLo make-video.py '{script}' && python3 make-video.py '{manifest}' -o timelapse.mp4 (needs ffmpeg and Pillow; see --help for speed, size, dates and music). To edit it another way, fetch the manifest: `frames` lists the pictures in order. The link works without a key, so keep it private. If you can't run commands, tell the person the Everyday app exports the same video from the track's player."
-            ))
+            let mut zips = Vec::new();
+            for part in exports::zips(&exports::pictures(&export).await?) {
+                let range = (export.id, part[0].position, part[part.len() - 1].position);
+                zips.push(json!({
+                    "url": url::temporary_signed_route(export_zips::show, LIFETIME_HOURS.hours(), range)?,
+                    "pictures": part.len(),
+                    "megabytes": part.iter().map(|picture| picture.byte_size).sum::<i64>() / 1_000_000 + 1,
+                }));
+            }
+            answer["zips"] = json!(zips);
+            json!(
+                "Download every zip and unpack them all into one folder. For each: curl -fsSo part.zip 'URL' && python3 -m zipfile -e part.zip everyday. photos.json lists the pictures in order, for whatever you want to do with them. To make the aligned video: python3 everyday/make-video.py -o timelapse.mp4 (needs ffmpeg and Pillow; see --help for speed, size, dates and music). The links work without a key, so share them with nobody but the person. If you can't run commands, give the person the links, or tell them the Everyday app makes the same video from the track's player."
+            )
         }
     };
     reply(answer)

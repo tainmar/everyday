@@ -4,14 +4,13 @@ use laravel::prelude::*;
 
 use crate::http::guards::{AnyToken, ApiKeys, DeviceTokens};
 use crate::http::handlers::{
-    api_keys, apple_sessions, device_tokens, export_approvals, export_manifests, export_photos, exports, inbox,
+    api_keys, apple_sessions, device_tokens, export_approvals, export_photos, export_zips, exports, inbox,
     invitation_acceptances, invitations, invites, mcp, me, members, photo_blobs, photo_restorations, photos,
     push_tokens, recently_deleted, track_restorations, tracks,
 };
 use crate::http::middleware::throttle_tokens;
 
 const AGENTS_GUIDE: &str = include_str!("../../docs/agents.md");
-const MAKE_VIDEO: &str = include_str!("../../docs/make-video.py");
 
 /// The usual 30 seconds is too short to receive a photo over a slow connection, or to erase years of
 /// them from the bucket one by one...
@@ -24,9 +23,6 @@ pub fn routes(route: &mut Router) {
         ([("content-type", "text/markdown; charset=utf-8")], AGENTS_GUIDE)
     });
 
-    route.get("/make-video.py", async || {
-        ([("content-type", "text/x-python; charset=utf-8")], MAKE_VIDEO)
-    });
     // One endpoint for every MCP client; the protocol negotiates its own version...
     route
         .any("/mcp", mcp::store)
@@ -43,10 +39,11 @@ pub fn routes(route: &mut Router) {
             .get("/invites/{code}", invitations::show)
             .middleware(Throttle::per_minute(30).bucket("invites"));
 
-        // The signature is the credential, so a video script never needs the API key...
+        // The signature is the credential, so whatever downloads the pictures never needs the API key.
+        // Up to 500 MB each, and Railway bills what the server sends...
         route
-            .get("/exports/{export}/manifest", export_manifests::show)
-            .middleware((Throttle::per_minute(60).bucket("manifests"), ValidateSignature));
+            .get("/exports/{export}/zip/{first}/{last}", export_zips::show)
+            .middleware((Throttle::per_hour(60).bucket("zips"), ValidateSignature));
 
         // Reachable with an API key: what an agent needs to import a backlog...
         route
