@@ -297,8 +297,14 @@ final class AppModel {
 
     func approve(_ request: ExportRequest) async {
         await run {
-            self.update(try await self.api.approveExport(request.id))
-            await self.sendCopies()
+            let approved = try await self.api.approveExport(request.id)
+            if approved.status == .copying {
+                self.update(approved)
+                await self.sendCopies()
+            } else {
+                // The server already had every photo, from an agent's import...
+                self.exportRequests.removeAll { $0.id == request.id }
+            }
         }
     }
 

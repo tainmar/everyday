@@ -137,7 +137,7 @@ waiting to upload".
 - **APNs sending is untested against Apple**: the client (HTTP/2, ES256 provider token, dead-token cleanup)
   compiles and is faked in tests, but no real push has been sent. Expect to debug it once with a real key and device.
 - **MCP**: checked end to end on a local server with the official Python MCP client: track list, pictures,
-  export, a simulated phone approving and sending copies, then a real aligned MP4. The tests cover the old
+  export, a simulated phone approving and sending copies, then a real aligned MP4. Claude Code connects to it too. The tests cover the old
   `initialize` handshake and the stateless 2026-07-28 requests. **Not yet tried from claude.ai**, which needs
   the server deployed. An agent without a shell can look at pictures but can't build the video itself.
 - **EverydayKit**: 22 tests pass on Linux (Swift 6.4).
