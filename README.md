@@ -98,24 +98,39 @@ brew install xcodegen
 cd ios && xcodegen && open Everyday.xcodeproj
 ```
 
-Set your team, bundle ID (`land.procrastination.everyday` by default), the iCloud container, and in `Info.plist`:
-`EverydayAPIURL`, and `GoogleClientID` plus its reversed URL scheme if you want Drive.
-For sharing, enable the **Push Notifications** and **Associated Domains** capabilities on the App ID; the
-entitlements already declare `applinks:everyday.procrastination.land`. Set `EverydayAPIURL` to
-`https://everyday.procrastination.land` for real devices.
+Set your team (`DEVELOPMENT_TEAM` in `project.yml`). The bundle ID is `land.procrastination.everyday`
+and the iCloud container is `iCloud.land.procrastination.everyday`; register both, then enable the
+**iCloud (CloudKit)**, **Push Notifications**, **Sign in with Apple** and **Associated Domains**
+capabilities on the App ID.
 
-`cd ios/EverydayKit && swift test` runs the shared logic's tests on macOS or Linux.
+- **Server URL** comes from the build configuration (`ios/Config/*.xcconfig`): Debug talks to
+  `http://localhost:8000`, Release to `https://everyday.procrastination.land`. A Release build refuses any
+  non-https URL in code, so a TestFlight build can't ship pointing at localhost.
+- **Crash reports**: set `SENTRY_DSN` (in the xcconfig, or on the `xcodebuild` line in CI). Empty = off.
+  No PII, screenshots or view hierarchy are sent.
+- **Google Drive** appears as a storage choice only when `GoogleClientID` (and its reversed URL scheme) is
+  set in `Info.plist`.
+- New tracks default to **iCloud**: it follows the person to a new phone. Apple Photos remains a choice, but
+  its references are per-device (see Status).
+
+Taking a photo writes the full-resolution JPEG to an on-disk outbox first. Storing it in the track's
+storage and recording it on the server are then retried until each succeeds, so a dead network, a
+signed-out iCloud or an expired Drive token never loses a picture. The track list shows "N photos
+waiting to upload".
+
+`cd ios/EverydayKit && swift test` runs the shared logic's tests on macOS or Linux. CI also compiles the app
+(Debug and Release, simulator, unsigned) on macOS for every change under `ios/`.
 
 ## Status, honestly
 
-- **Backend**: compiles, 56 tests pass against Postgres, clippy clean, release build OK. CI also builds the Docker image and audits dependencies. Not deployed.
-  The Docker image has not been built (no Docker daemon where it was written).
+- **Backend**: 56 tests pass against Postgres, clippy clean. CI also builds the Docker image (checked: runs
+  as non-root, refuses an unsafe production config) and runs `cargo audit`. Not deployed.
 - **APNs sending is untested against Apple**: the client (HTTP/2, ES256 provider token, dead-token cleanup)
   compiles and is faked in tests, but no real push has been sent. Expect to debug it once with a real key and device.
-- **EverydayKit**: 20 tests pass on Linux (Swift 6.4).
-- **iOS app target**: written but **never compiled**. It was authored on Linux without Xcode. Expect a round
-  of compile fixes on first open, then device testing (camera, PhotoKit, CloudKit, Drive OAuth all need a real
-  device and real credentials).
+- **EverydayKit**: 21 tests pass on Linux (Swift 6.4).
+- **iOS app target**: compiled in CI on macOS, but **never run**. It was written without Xcode or a
+  device. Camera, PhotoKit, CloudKit, Drive OAuth and push all need a real device and real credentials.
+  Expect a round of on-device fixes.
 - **Laravel Rust is a 0.x beta released Dec 1, 2026.** It's pinned to `=0.2.0` because 0.2.0 already
   broke 0.1.x APIs. Budget for upgrade churn.
 - Sharing limits: no ownership transfer (if the owner deletes their account, the shared track and everyone's photos
