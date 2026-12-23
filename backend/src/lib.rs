@@ -2,8 +2,10 @@ mod app;
 pub mod config;
 mod console;
 pub mod events;
+pub mod exports;
 pub mod http;
 pub mod listeners;
+pub mod mcp;
 pub mod models;
 pub mod routes;
 #[path = "../database/seeders/mod.rs"]

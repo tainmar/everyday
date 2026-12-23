@@ -102,17 +102,7 @@ pub struct TrackResource {
 }
 
 pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Json<Vec<TrackResource>>> {
-    let joined = TrackMember::query()
-        .filter(TrackMember::user_id.eq(user.id))
-        .pluck(TrackMember::track_id)
-        .await?;
-    let tracks = Track::query()
-        .filter((Track::user_id.eq(user.id) | Track::id.is_in(&joined)) & Track::deleted_at.is_null())
-        .order_by(Track::created_at)
-        .get()
-        .await?;
-
-    let mut resources = resources(&user, tracks).await?;
+    let mut resources = resources(&user, Track::visible_to(&user).await?).await?;
     resources.sort_by_key(|resource| resource.position);
     Ok(Json(resources))
 }

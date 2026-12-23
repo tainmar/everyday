@@ -30,6 +30,18 @@ impl RequestGuard for AnyToken {
     }
 }
 
+/// API keys only: the MCP server is for agents, and an export belongs to the key that asked for it...
+#[singleton]
+pub struct ApiKeys;
+
+impl RequestGuard for ApiKeys {
+    type User = User;
+
+    async fn user(&self, request: &Request) -> laravel::Result<Option<User>> {
+        authenticate(request, &[TokenKind::ApiKey]).await
+    }
+}
+
 pub fn current_token_kind() -> Option<TokenKind> {
     match context::get_hidden::<String>("token_kind")?.as_str() {
         "device" => Some(TokenKind::Device),

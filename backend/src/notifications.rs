@@ -59,6 +59,23 @@ pub async fn member_joined(track: &Track, member: &User) -> laravel::Result<()> 
     laravel::resolve::<Push>().await?.send(deliveries)
 }
 
+/// An agent asked for pictures that live on this person's phone; nothing is sent until they say yes.
+/// At most one alert every 10 minutes, so a looping agent can't light up the phone.
+pub async fn export_requested(user: &User, track: &Track, key: &AccessToken, photos: i64) -> laravel::Result<()> {
+    let alert = cache::add(&format!("push:export:{}", user.id), true, 10.minutes())
+        .await?
+        .then(|| Alert {
+            title: format!("{} is asking for photos", key.name),
+            body: format!(
+                "{photos} photos of {}. Open Everyday to send them or decline.",
+                track.name
+            ),
+        });
+    let data = json!({ "type": "export.requested", "track_id": track.id });
+    let deliveries = deliveries_for(user.id, alert, track, &data).await?;
+    laravel::resolve::<Push>().await?.send(deliveries)
+}
+
 async fn deliveries_for(
     user_id: u64,
     alert: Option<Alert>,

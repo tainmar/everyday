@@ -12,6 +12,7 @@ use laravel::prelude::*;
 use laravel::storage;
 use laravel::time::Timestamp;
 
+use crate::exports;
 use crate::models::{Alignment, Photo, Track};
 
 pub const RETENTION_DAYS: i64 = 7;
@@ -71,6 +72,7 @@ pub async fn restore_photo(photo: &mut Photo) -> laravel::Result<()> {
 pub async fn purge_track(mut track: Track) -> laravel::Result<()> {
     trash_track(&mut track).await?;
     storage::delete_directory(&track.blob_directory()).await?;
+    exports::erase_copies_of_track(&track).await?;
 
     let now = laravel::now().timestamp();
     track
@@ -94,6 +96,7 @@ pub async fn purge_photo(mut photo: Photo) -> laravel::Result<()> {
     if let Some(path) = &photo.blob_path {
         storage::delete(path).await?;
     }
+    exports::erase_copies_of_photo(&photo).await?;
     update!(photo {
         blob_path: None::<String>,
         device_ref: None::<String>,

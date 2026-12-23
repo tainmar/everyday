@@ -1,7 +1,45 @@
 # Everyday API — guide for agents
 
-You are importing a person's historical daily photos into Everyday on their behalf.
-They gave you an API key that starts with `evk_`. Treat it as a secret.
+Everyday keeps one or more daily photos per track (a person, a child, a pet) and plays them back as
+a timelapse. A person gave you an API key that starts with `evk_`. Treat it as a secret, and their
+pictures as private: never publish them or send them to another service unless they ask.
+
+- **To look at photos or make a video**, connect to the MCP server (next section).
+- **To import old photos**, use the REST API (sections 1 to 3).
+
+## Look at photos and make videos: MCP
+
+Streamable HTTP server at `https://<host>/api/mcp`, with the header `Authorization: Bearer evk_...`.
+In Claude Code:
+
+```bash
+claude mcp add --transport http everyday https://<host>/api/mcp --header "Authorization: Bearer evk_..."
+```
+
+| Tool | What it does |
+|---|---|
+| `list_tracks` | Tracks, how many photos, first and last day, where the pictures are |
+| `list_photos` | A track's photos in order: day, time, note |
+| `view_photos` | Shows up to 6 pictures, reduced |
+| `export_photos` | Prepares a period for download: one picture per day (default) or all of them |
+| `get_export` | Progress, then the manifest link and the command that makes the video |
+
+Unless a track is on Everyday Cloud, its pictures are on the person's phone. `export_photos` then
+sends them a request, and nothing is available until they approve it in the app. Ask them to do so
+instead of polling. An export is erased after 24 hours.
+
+The manifest is JSON, reachable without the key: `frames`, in playback order, each with `url`,
+`taken_on`, `captured_at`, `note` and `alignment` (eye positions as fractions of the upright picture),
+plus the track's `guides`. To get an MP4 with the face held in place, as in the app:
+
+```bash
+curl -fsSLO https://<host>/api/make-video.py
+python3 make-video.py "$MANIFEST_URL" -o timelapse.mp4 --fps 12 --dates --music song.mp3
+```
+
+It needs ffmpeg and Pillow. Any other tool can use the manifest directly.
+
+## Importing photos: REST
 
 Base URL: the host serving this file, e.g. `https://<host>/api/v1`.
 Every request: `Authorization: Bearer evk_...` and `Accept: application/json`.

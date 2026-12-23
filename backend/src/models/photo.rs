@@ -42,6 +42,16 @@ pub struct Alignment {
     pub manual: bool,
 }
 
+impl Alignment {
+    /// The same rule as the app's `AlignmentMath.isPlausible`: eyes almost touching, or tilted past
+    /// 60°, would make the frame jump instead of steadying it.
+    pub fn is_plausible(&self) -> bool {
+        let dx = self.right_eye.x - self.left_eye.x;
+        let dy = self.right_eye.y - self.left_eye.y;
+        self.confidence >= 0.3 && dx.hypot(dy) >= 0.02 && dy.atan2(dx).abs() <= std::f64::consts::FRAC_PI_3
+    }
+}
+
 #[model]
 pub struct Photo {
     pub id: Uuid,

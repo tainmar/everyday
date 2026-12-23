@@ -1,20 +1,31 @@
 use laravel::auth::Authenticate;
-use laravel::http::middleware::{LimitUploads, Throttle};
+use laravel::http::middleware::{LimitUploads, Throttle, ValidateSignature};
 use laravel::prelude::*;
 
-use crate::http::guards::{AnyToken, DeviceTokens};
+use crate::http::guards::{AnyToken, ApiKeys, DeviceTokens};
 use crate::http::handlers::{
-    api_keys, apple_sessions, device_tokens, inbox, invitation_acceptances, invitations, invites, me, members,
-    photo_blobs, photo_restorations, photos, push_tokens, recently_deleted, track_restorations, tracks,
+    api_keys, apple_sessions, device_tokens, export_approvals, export_manifests, export_photos, exports, inbox,
+    invitation_acceptances, invitations, invites, mcp, me, members, photo_blobs, photo_restorations, photos,
+    push_tokens, recently_deleted, track_restorations, tracks,
 };
 use crate::http::middleware::throttle_tokens;
 
 const AGENTS_GUIDE: &str = include_str!("../../docs/agents.md");
+const MAKE_VIDEO: &str = include_str!("../../docs/make-video.py");
 
 pub fn routes(route: &mut Router) {
     route.get("/agents.md", async || {
         ([("content-type", "text/markdown; charset=utf-8")], AGENTS_GUIDE)
     });
+
+    route.get("/make-video.py", async || {
+        ([("content-type", "text/x-python; charset=utf-8")], MAKE_VIDEO)
+    });
+    // One endpoint for every MCP client; the protocol negotiates its own version...
+    route
+        .any("/mcp", mcp::store)
+        .middleware(Authenticate::via::<ApiKeys>())
+        .middleware(throttle_tokens);
 
     route.prefix("/v1").group(|route| {
         route
@@ -25,6 +36,11 @@ pub fn routes(route: &mut Router) {
         route
             .get("/invites/{code}", invitations::show)
             .middleware(Throttle::per_minute(30).bucket("invites"));
+
+        // The signature is the credential, so a video script never needs the API key...
+        route
+            .get("/exports/{export}/manifest", export_manifests::show)
+            .middleware((Throttle::per_minute(60).bucket("manifests"), ValidateSignature));
 
         // Reachable with an API key: what an agent needs to import a backlog...
         route
@@ -74,6 +90,14 @@ pub fn routes(route: &mut Router) {
                     .post("/invites/{code}/accept", invitation_acceptances::store)
                     .middleware(Throttle::per_minute(30).bucket("invites"));
                 route.get("/inbox", inbox::index);
+                route.get("/exports", exports::index);
+                route.delete("/exports/{export}", exports::destroy);
+                route.post("/exports/{export}/approval", export_approvals::store);
+                // The handler checks that the photo is part of the export...
+                route
+                    .put("/exports/{export}/photos/{photo}", export_photos::update)
+                    .without_scoped_bindings()
+                    .middleware(LimitUploads::megabytes(8));
                 route.get("/api-keys", api_keys::index);
                 route.post("/api-keys", api_keys::store);
                 route.delete("/api-keys/{access_token}", api_keys::destroy);

@@ -6,6 +6,7 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::filter::LevelFilter;
 
 use crate::config::services::Apple;
+use crate::exports;
 use crate::models::User;
 use crate::routes;
 use crate::trash;
@@ -31,6 +32,12 @@ pub fn configure() -> ApplicationBuilder {
             ticks
                 .every(1.hours(), trash::purge_expired)
                 .name("purge-trash")
+                .immediately()
+                .jitter(5.minutes())
+                .when(|host| host.is_server());
+            ticks
+                .every(1.hours(), exports::purge_expired)
+                .name("purge-exports")
                 .immediately()
                 .jitter(5.minutes())
                 .when(|host| host.is_server());

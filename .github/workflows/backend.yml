@@ -49,6 +49,15 @@ jobs:
             - run: cargo clippy --all-targets -- -D warnings
             - run: cargo test
 
+    # The script agents run to turn an export into a video, on pictures with known eye positions.
+    video:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+            - run: pip install pillow
+            - run: python3 tests/make_video_test.py
+
     # Known-vulnerable crates (RustSec advisory database) anywhere in the lockfile.
     audit:
         runs-on: ubuntu-latest

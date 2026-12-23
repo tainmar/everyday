@@ -4,6 +4,7 @@ use laravel::prelude::*;
 use serde::Serialize;
 
 use crate::config::services::Limits;
+use crate::exports;
 use crate::models::{AccessToken, TokenKind, User};
 
 #[laravel::input]
@@ -63,6 +64,7 @@ pub async fn destroy(
         404,
     )?;
 
+    exports::erase_all_of(&access_token).await?;
     access_token.delete().await?;
 
     Ok(NoContent)

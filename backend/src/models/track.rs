@@ -131,6 +131,19 @@ impl Track {
     pub fn blob_directory(&self) -> String {
         format!("users/{}/tracks/{}", self.user_id, self.id)
     }
+
+    /// Their own tracks and the ones they joined, oldest first, without Recently Deleted.
+    pub async fn visible_to(user: &User) -> laravel::Result<Vec<Track>> {
+        let joined = TrackMember::query()
+            .filter(TrackMember::user_id.eq(user.id))
+            .pluck(TrackMember::track_id)
+            .await?;
+        Track::query()
+            .filter((Track::user_id.eq(user.id) | Track::id.is_in(&joined)) & Track::deleted_at.is_null())
+            .order_by(Track::created_at)
+            .get()
+            .await
+    }
 }
 
 pub struct TrackPolicy;
