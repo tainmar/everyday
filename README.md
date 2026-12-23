@@ -93,12 +93,12 @@ GET    /api/v1/exports/{id}/manifest?signature=…  signed link, no key: frames 
    `AWS_USE_PATH_STYLE_ENDPOINT=true`. **Don't run on the local disk in production**: container disks are
    wiped on redeploy. The server refuses to boot in production without an S3 disk, `APP_KEY`, an https
    `APP_URL` and `APPLE_AUDIENCES`, and says which one is missing.
-7. **Backups**: turn on daily backups for Postgres. **Railway Buckets have no versioning and no backups**,
-   and the bucket is the only copy of Everyday Cloud photos, so decide this before inviting anyone: either
-   use an S3 provider with versioning (AWS S3, for example; same `AWS_*` variables) or copy the bucket
-   elsewhere every day. Restore once to prove it works. Two consequences: expire old versions of `exports/`
-   after 1 day and of `users/` after about 30, and say in the privacy policy that erased photos can stay in
-   backups that long.
+7. **Backups**: turn on daily backups for Postgres (Railway only does it by default on Pro). **Railway Buckets
+   have no versioning and no backups yet**, so a photo deleted or overwritten by mistake in the bucket is gone.
+   Accepted for now; it concerns only Everyday Cloud tracks, which includes every shared one. Until Railway
+   adds backups, the way to close the gap is a nightly copy to another provider (rclone in a Railway cron
+   service). Keep deleted files there for about 30 days, never copy `exports/`, and say in the privacy policy
+   that erased photos stay in backups that long.
 8. **Safety net**: add a lifecycle rule on the bucket that deletes everything under `exports/` after 2 days.
    The server already erases those temporary copies after 24 hours; the rule covers a server that is down.
 9. **Errors and traces**: set `SENTRY_DSN` (every logged error, 5xx, failed purge and rejected push is
