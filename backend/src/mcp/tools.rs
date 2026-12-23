@@ -1,23 +1,20 @@
-use std::sync::Arc;
-
-use laravel::db;
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::civil::Date;
 use laravel::url;
 use rmcp::ErrorData;
 use rmcp::handler::server::common::schema_for_type;
-use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotations};
+use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock, Tool, ToolAnnotations};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::{Agent, previews::preview};
-use crate::exports::{self, Frames, LIFETIME_HOURS, Selection};
+use crate::exports::{self, LIFETIME_HOURS, Pictures};
 use crate::http::handlers::export_manifests;
 use crate::http::handlers::tracks::authorize;
-use crate::models::{Export, ExportStatus, Photo, Track};
+use crate::models::{Export, ExportPhoto, ExportStatus, Photo, Track};
 use crate::notifications;
 
 const MAX_VIEWED: usize = 6;
@@ -53,14 +50,6 @@ struct ViewPhotos {
     photo_ids: Vec<Uuid>,
 }
 
-#[derive(Clone, Copy, Default, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-enum Pictures {
-    #[default]
-    OnePerDay,
-    EveryPhoto,
-}
-
 #[derive(Deserialize, JsonSchema)]
 struct ExportPhotos {
     #[schemars(with = "String", description = "A track id from list_tracks.")]
@@ -74,7 +63,7 @@ struct ExportPhotos {
     to: Option<Date>,
     #[serde(default)]
     #[schemars(
-        description = "one_per_day (default) picks each day's best-aligned picture, which makes the smoothest timelapse. every_photo keeps them all."
+        description = "one_per_day (default) keeps one picture a day, the first with a clear face, which makes the smoothest timelapse. every_photo keeps them all."
     )]
     pictures: Pictures,
 }
@@ -86,45 +75,36 @@ struct GetExport {
 }
 
 pub fn all() -> Vec<Tool> {
-    let reads = || {
-        ToolAnnotations::new()
-            .read_only(true)
-            .destructive(false)
-            .open_world(false)
-    };
     vec![
         tool::<NoArguments>(
             "list_tracks",
             "List tracks",
             "List the person's tracks: name, subject, number of photos, first and last day, and whether the pictures can be opened at once or first need approval on their phone.",
-            reads(),
+            true,
         ),
         tool::<ListPhotos>(
             "list_photos",
             "List photos",
             "List a track's photos in order, without the pictures: id, day, time, note, and whether the picture can be viewed now.",
-            reads(),
+            true,
         ),
         tool::<ViewPhotos>(
             "view_photos",
             "View photos",
             "Look at up to 6 pictures, reduced in size. For full pictures or a video, use export_photos.",
-            reads(),
+            true,
         ),
         tool::<ExportPhotos>(
             "export_photos",
             "Export photos",
             "Prepare a track's pictures for download, for example to make a timelapse video. If they live on the person's phone, this sends a request they must approve in the Everyday app. The export is erased after 24 hours. Follow with get_export.",
-            ToolAnnotations::new()
-                .read_only(false)
-                .destructive(false)
-                .open_world(false),
+            false,
         ),
         tool::<GetExport>(
             "get_export",
             "Check an export",
             "Check an export. Once ready, returns a manifest link (every picture's download link, day and face position) and the command that turns it into an MP4 with the faces aligned.",
-            reads(),
+            true,
         ),
     ]
 }
@@ -133,12 +113,16 @@ fn tool<T: JsonSchema + 'static>(
     name: &'static str,
     title: &'static str,
     description: &'static str,
-    annotations: ToolAnnotations,
+    read_only: bool,
 ) -> Tool {
-    let schema: Arc<JsonObject> = schema_for_type::<T>();
-    Tool::new(name, description, schema)
+    Tool::new(name, description, schema_for_type::<T>())
         .with_title(title)
-        .with_annotations(annotations)
+        .with_annotations(
+            ToolAnnotations::new()
+                .read_only(read_only)
+                .destructive(false)
+                .open_world(false),
+        )
 }
 
 pub async fn call(agent: &Agent, request: CallToolRequestParams) -> Result<CallToolResult, ErrorData> {
@@ -175,39 +159,22 @@ fn reply(value: Value) -> laravel::Result<CallToolResult> {
 }
 
 async fn list_tracks(agent: &Agent) -> laravel::Result<CallToolResult> {
-    #[derive(db::FromRow)]
-    struct Row {
-        track_id: Uuid,
-        photos: i64,
-        first_day: Option<Date>,
-        last_day: Option<Date>,
-    }
-
-    let tracks = Track::visible_to(&agent.user).await?;
-    let ids: Vec<Uuid> = tracks.iter().map(|track| track.id).collect();
-    let counts = if ids.is_empty() {
-        Vec::new()
-    } else {
-        db::query!(
-            "SELECT track_id, COUNT(*) AS photos, MIN(taken_on) AS first_day, MAX(taken_on) AS last_day
-             FROM photos WHERE deleted_at IS NULL AND track_id IN ({...ids}) GROUP BY track_id"
-        )
-        .select_as::<Row>()
-        .await?
-    };
+    let mut tracks = Track::visible_to(&agent.user).await?;
+    tracks.load_count(Track::live_photos).await?;
+    tracks.load_min(Track::live_photos, Photo::taken_on).await?;
+    tracks.load_max(Track::live_photos, Photo::taken_on).await?;
 
     let tracks: Vec<Value> = tracks
         .into_iter()
         .map(|track| {
-            let count = counts.iter().find(|row| row.track_id == track.id);
             json!({
                 "track_id": track.id,
                 "name": track.name,
                 "subject": track.subject,
                 "shared_by_someone_else": track.user_id != agent.user.id,
-                "photos": count.map_or(0, |row| row.photos),
-                "first_day": count.and_then(|row| row.first_day),
-                "last_day": count.and_then(|row| row.last_day),
+                "photos": track.live_photos.count(),
+                "first_day": track.live_photos.min(Photo::taken_on),
+                "last_day": track.live_photos.max(Photo::taken_on),
                 "pictures": if track.storage.is_on_server() {
                     "available now"
                 } else {
@@ -221,19 +188,8 @@ async fn list_tracks(agent: &Agent) -> laravel::Result<CallToolResult> {
 
 async fn list_photos(agent: &Agent, input: ListPhotos) -> laravel::Result<CallToolResult> {
     let track = visible_track(agent, input.track_id).await?;
-    let mut query = track
-        .photos()
-        .filter(Photo::deleted_at.is_null())
-        .order_by(Photo::taken_on)
-        .order_by(Photo::captured_at)
-        .order_by(Photo::id);
-    if let Some(from) = input.from {
-        query = query.filter(Photo::taken_on.ge(from));
-    }
-    if let Some(to) = input.to {
-        query = query.filter(Photo::taken_on.le(to));
-    }
-    let page = query
+    let page = track
+        .playback(input.from, input.to)
         .cursor_paginate(input.limit.unwrap_or(50).clamp(1, 200))
         .cursor(input.cursor)
         .await?;
@@ -249,7 +205,7 @@ async fn list_photos(agent: &Agent, input: ListPhotos) -> laravel::Result<CallTo
                 "taken_on": photo.taken_on,
                 "captured_at": photo.captured_at,
                 "note": photo.note,
-                "face_found": photo.alignment.as_ref().is_some_and(|alignment| alignment.is_plausible()),
+                "face_found": photo.has_usable_face(),
                 "viewable_now": photo.blob_path.is_some() || copies.iter().any(|copy| copy.photo_id == photo.id),
             })
         })
@@ -263,11 +219,8 @@ async fn view_photos(agent: &Agent, input: ViewPhotos) -> laravel::Result<CallTo
     }
     let track = visible_track(agent, input.track_id).await?;
     let photos = track
-        .photos()
-        .filter(Photo::id.is_in(&input.photo_ids) & Photo::deleted_at.is_null())
-        .order_by(Photo::taken_on)
-        .order_by(Photo::captured_at)
-        .order_by(Photo::id)
+        .playback(None, None)
+        .filter(Photo::id.is_in(&input.photo_ids))
         .get()
         .await?;
     if photos.is_empty() {
@@ -281,7 +234,7 @@ async fn view_photos(agent: &Agent, input: ViewPhotos) -> laravel::Result<CallTo
         let copy = copies
             .iter()
             .find(|copy| copy.photo_id == photo.id)
-            .map(|copy| copy.path.clone());
+            .and_then(|copy| copy.path.clone());
         let label = format!("{} (photo {})", photo.taken_on, photo.id);
         let Some(path) = photo.blob_path.or(copy) else {
             content.push(ContentBlock::text(format!(
@@ -295,7 +248,7 @@ async fn view_photos(agent: &Agent, input: ViewPhotos) -> laravel::Result<CallTo
                 content.push(ContentBlock::image(jpeg, "image/jpeg"));
             }
             None => content.push(ContentBlock::text(format!(
-                "{label}: stored as HEIC, which can't be shown here. export_photos gives the original file."
+                "{label}: can't be shown here (HEIC, or too large). export_photos gives the original file."
             ))),
         }
     }
@@ -304,15 +257,7 @@ async fn view_photos(agent: &Agent, input: ViewPhotos) -> laravel::Result<CallTo
 
 async fn export_photos(agent: &Agent, input: ExportPhotos) -> laravel::Result<CallToolResult> {
     let track = visible_track(agent, input.track_id).await?;
-    let selection = Selection {
-        from: input.from,
-        to: input.to,
-        frames: match input.pictures {
-            Pictures::OnePerDay => Frames::OnePerDay,
-            Pictures::EveryPhoto => Frames::EveryPhoto,
-        },
-    };
-    let export = exports::create(&agent.user, &track, &agent.key, selection).await?;
+    let export = exports::create(&agent.user, &track, &agent.key, input.from, input.to, input.pictures).await?;
     if export.approved_at.is_none() {
         let photos = exports::progress(&export).await?.total;
         notifications::export_requested(&agent.user, &track, &agent.key, photos).await?;
@@ -372,26 +317,15 @@ async fn visible_track(agent: &Agent, id: Uuid) -> laravel::Result<Track> {
     Ok(track)
 }
 
-#[derive(db::FromRow)]
-struct Copy {
-    photo_id: Uuid,
-    path: String,
-}
-
 /// Copies this key was already given in an export that is still open.
-async fn exported_copies(agent: &Agent, photos: &[Photo]) -> laravel::Result<Vec<Copy>> {
+async fn exported_copies(agent: &Agent, photos: &[Photo]) -> laravel::Result<Vec<ExportPhoto>> {
     let ids: Vec<Uuid> = photos.iter().map(|photo| photo.id).collect();
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let now = laravel::now().timestamp();
-    db::query!(
-        "SELECT export_photos.photo_id, export_photos.path
-         FROM export_photos JOIN exports ON exports.id = export_photos.export_id
-         WHERE export_photos.photo_id IN ({...ids}) AND export_photos.path IS NOT NULL
-           AND exports.access_token_id = {agent.key.id} AND exports.declined_at IS NULL
-           AND exports.files_purged_at IS NULL AND exports.expires_at > {now}"
-    )
-    .select_as::<Copy>()
-    .await
+    ExportPhoto::query()
+        .filter(ExportPhoto::photo_id.is_in(&ids) & ExportPhoto::path.is_not_null())
+        .has_where(
+            ExportPhoto::export,
+            Export::access_token_id.eq(agent.key.id) & Export::open(),
+        )
+        .get()
+        .await
 }

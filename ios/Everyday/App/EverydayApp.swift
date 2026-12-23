@@ -22,29 +22,14 @@ struct EverydayApp: App {
             .onOpenURL { url in
                 if let code = InviteCode(url: url) { model.pendingInvite = code }
             }
-            .sheet(item: Binding(
-                get: { model.isSignedIn ? model.pendingInvite.map(IdentifiedCode.init) : nil },
-                set: { model.pendingInvite = $0?.code }
-            )) { item in
-                JoinView(code: item.code).environment(model)
-            }
-            .alert("Something went wrong", isPresented: Binding(
-                get: { model.lastError != nil },
-                set: { if !$0 { model.lastError = nil } }
-            )) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(model.lastError ?? "")
+            .onChange(of: model.lastError) { _, message in
+                guard let message else { return }
+                model.lastError = nil
+                Task { await ErrorAlert.show(message) }
             }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await model.sync() } }
         }
     }
-}
-
-/// `sheet(item:)` needs Identifiable; an invite opened before sign-in waits until after it.
-struct IdentifiedCode: Identifiable {
-    let code: InviteCode
-    var id: String { code.raw }
 }

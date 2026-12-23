@@ -33,14 +33,13 @@ pub struct Frame {
     /// Numbered in playback order, so a plain directory listing is already the video's order.
     pub file: String,
     pub url: String,
-    pub taken_on: Date,
-    pub captured_at: Timestamp,
-    pub alignment: Option<Alignment>,
-    pub note: Option<String>,
+    #[serde(flatten)]
+    pub picture: Picture,
 }
 
-#[derive(db::FromRow)]
-struct Picture {
+#[derive(Serialize, db::FromRow)]
+pub struct Picture {
+    #[serde(skip)]
     path: String,
     taken_on: Date,
     captured_at: Timestamp,
@@ -73,10 +72,7 @@ pub async fn show(export: Export) -> laravel::Result<Json<Manifest>> {
         frames.push(Frame {
             file: format!("{:05}_{}.{extension}", index + 1, picture.taken_on),
             url: storage::temporary_url(&picture.path, 1.hours()).await?,
-            taken_on: picture.taken_on,
-            captured_at: picture.captured_at,
-            alignment: picture.alignment,
-            note: picture.note,
+            picture,
         });
     }
 

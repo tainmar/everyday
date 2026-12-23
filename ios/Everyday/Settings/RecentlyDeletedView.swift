@@ -16,7 +16,7 @@ struct RecentlyDeletedView: View {
                         HStack {
                             VStack(alignment: .leading) {
                                 Text(track.name)
-                                Text("\(track.photosCount) photos · \(track.purgesAt.daysLeft())")
+                                Text("^[\(track.photosCount) photo](inflect: true) · \(track.purgesAt.daysLeft())")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
@@ -44,7 +44,7 @@ struct RecentlyDeletedView: View {
 
                             VStack(alignment: .leading) {
                                 Text(trackName(deleted.photo.trackId))
-                                Text("\(deleted.photo.takenOn.description) · \(deleted.purgesAt.daysLeft())")
+                                Text("\(deleted.photo.takenOn.text) · \(deleted.purgesAt.daysLeft())")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()

@@ -1,7 +1,7 @@
 import Foundation
 
-/// A calendar day with no time or zone, matching the API's `YYYY-MM-DD` strings. A track holds at
-/// most one photo per `Day`.
+/// A calendar day with no time or zone, matching the API's `YYYY-MM-DD` strings. A track can
+/// hold any number of photos per `Day`.
 public struct Day: Hashable, Comparable, Sendable, Codable, CustomStringConvertible {
     public let year: Int
     public let month: Int

@@ -26,7 +26,7 @@ claude mcp add --transport http everyday https://<host>/api/mcp --header "Author
 
 Unless a track is on Everyday Cloud, its pictures are on the person's phone. `export_photos` then
 sends them a request, and nothing is available until they approve it in the app. Ask them to do so
-instead of polling. An export is erased after 24 hours.
+instead of polling. An export is erased after 24 hours, or as soon as the person stops it.
 
 The manifest is JSON, reachable without the key: `frames`, in playback order, each with `url`,
 `taken_on`, `captured_at`, `note` and `alignment` (eye positions as fractions of the upright picture),

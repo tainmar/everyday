@@ -2,7 +2,10 @@ import AVFoundation
 import UIKit
 
 enum VideoExporter {
-    enum ExportError: Error { case writerFailed }
+    enum ExportError: LocalizedError {
+        case writerFailed
+        var errorDescription: String? { "The video couldn't be made. Keep Everyday open and try again." }
+    }
 
     /// Streams frames from `frame(index)` into an H.264 file, holding one frame in memory at a time.
     @MainActor
@@ -27,12 +30,14 @@ enum VideoExporter {
         var written: Int64 = 0
         for index in 0..<count {
             guard let image = await frame(index) else { continue }
-            while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
+            // An encoder that failed (the app was suspended, the disk is full) never gets ready again...
+            while !input.isReadyForMoreMediaData, writer.status == .writing { try await Task.sleep(for: .milliseconds(5)) }
             guard let pool = adaptor.pixelBufferPool, let buffer = pixelBuffer(from: image, size: size, pool: pool) else { continue }
-            adaptor.append(buffer, withPresentationTime: CMTime(value: written, timescale: fps))
+            guard adaptor.append(buffer, withPresentationTime: CMTime(value: written, timescale: fps)) else { break }
             written += 1
         }
 
+        guard writer.status == .writing, written > 0 else { throw writer.error ?? ExportError.writerFailed }
         input.markAsFinished()
         await writer.finishWriting()
         guard writer.status == .completed else { throw writer.error ?? ExportError.writerFailed }

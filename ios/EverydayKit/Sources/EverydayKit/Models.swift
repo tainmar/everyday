@@ -53,6 +53,17 @@ public struct Reminder: Codable, Equatable, Sendable {
     }
 
     public static let `default` = Reminder(mode: .fixed, at: "09:00")
+
+    /// Fills in the times this mode needs, so what the pickers show is also what gets saved.
+    public mutating func fillInTimes() {
+        switch mode {
+        case .off: break
+        case .fixed: at = at ?? "09:00"
+        case .random:
+            from = from ?? "09:00"
+            until = until ?? "20:00"
+        }
+    }
 }
 
 public enum Role: String, Codable, Sendable {
@@ -117,26 +128,6 @@ public struct Track: Codable, Identifiable, Equatable, Sendable {
     public var timeZone: TimeZone { TimeZone(identifier: timezone) ?? .current }
     public var isOwner: Bool { role == .owner }
     public var isShared: Bool { membersCount > 1 }
-
-    enum CodingKeys: String, CodingKey {
-        case id, name, subject, storage, guides, reminder, timezone, position, notifyNewPhotos, role, owner, membersCount
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(UUID.self, forKey: .id)
-        name = try c.decode(String.self, forKey: .name)
-        subject = try c.decodeIfPresent(Subject.self, forKey: .subject) ?? .person
-        storage = try c.decodeIfPresent(StorageKind.self, forKey: .storage) ?? .photos
-        guides = try c.decodeIfPresent(Guides.self, forKey: .guides) ?? .default
-        reminder = try c.decodeIfPresent(Reminder.self, forKey: .reminder) ?? .default
-        timezone = try c.decodeIfPresent(String.self, forKey: .timezone) ?? "UTC"
-        position = try c.decodeIfPresent(Int.self, forKey: .position) ?? 0
-        notifyNewPhotos = try c.decodeIfPresent(Bool.self, forKey: .notifyNewPhotos) ?? true
-        role = try c.decodeIfPresent(Role.self, forKey: .role) ?? .owner
-        owner = try c.decodeIfPresent(Person.self, forKey: .owner)
-        membersCount = try c.decodeIfPresent(Int.self, forKey: .membersCount) ?? 1
-    }
 
     /// Writes only what a client may send: role, owner and member count are the server's to say.
     public func encode(to encoder: Encoder) throws {

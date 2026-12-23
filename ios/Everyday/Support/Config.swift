@@ -15,19 +15,11 @@ enum Config {
         #endif
     }
 
-    static var cloudKitContainer: String {
-        string("CloudKitContainer") ?? "iCloud.land.procrastination.everyday"
-    }
-
-    static var sentryDSN: String? {
-        string("SentryDSN").flatMap { $0.isEmpty ? nil : $0 }
-    }
-
-    static var googleClientID: String? {
-        string("GoogleClientID").flatMap { $0.isEmpty ? nil : $0 }
-    }
+    static var sentryDSN: String? { string("SentryDSN") }
+    static var googleClientID: String? { string("GoogleClientID") }
 
     private static func string(_ key: String) -> String? {
-        Bundle.main.object(forInfoDictionaryKey: key) as? String
+        let value = Bundle.main.object(forInfoDictionaryKey: key) as? String
+        return value?.isEmpty == false ? value : nil
     }
 }

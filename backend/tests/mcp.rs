@@ -345,7 +345,12 @@ async fn pictures_on_a_phone_leave_only_once_approved(app: Application) -> larav
     assert_eq!(ready["pictures_not_found_on_phone"], 1);
     let manifest = path_of(&ready["manifest_url"]);
     app.get(&manifest).await.assert_ok().assert_json_count_at("frames", 1);
-    app.get("/api/v1/exports").acting_as(&user).await.assert_json_count(0);
+    // Still listed on the phone, where the owner can stop it for as long as the copy exists...
+    app.get("/api/v1/exports")
+        .acting_as(&user)
+        .await
+        .assert_json_count(1)
+        .assert_json_path("0.status", "ready");
 
     let viewed = call(
         &app,
@@ -361,7 +366,7 @@ async fn pictures_on_a_phone_leave_only_once_approved(app: Application) -> larav
     let denied = call(&app, &other, "get_export", json!({ "export_id": id })).await;
     assert_eq!(denied["isError"], true);
 
-    let file = format!("users/{}/exports/{id}/{}.jpg", user.id, waiting[0].as_str().unwrap());
+    let file = format!("exports/{}/{id}/{}.jpg", user.id, waiting[0].as_str().unwrap());
     disk.assert_exists(&file).await;
     app.travel(25.hours());
     exports::purge_expired().await?;
@@ -401,7 +406,7 @@ async fn stopping_an_export_erases_the_copies(app: Application) -> laravel::Resu
             .attach("photo", jpeg(30, 40))
             .await
             .assert_no_content();
-        files.push(format!("users/{}/exports/{id}/{}.jpg", user.id, photos[0].id));
+        files.push(format!("exports/{}/{id}/{}.jpg", user.id, photos[0].id));
         ids.push(id);
     }
 
@@ -434,7 +439,7 @@ async fn stopping_an_export_erases_the_copies(app: Application) -> laravel::Resu
     disk.assert_missing(&files[2]).await;
 
     // ...or revokes the key.
-    let file = format!("users/{}/exports/{}/{}.jpg", user.id, ids[2], photos[1].id);
+    let file = format!("exports/{}/{}/{}.jpg", user.id, ids[2], photos[1].id);
     app.put(format!("/api/v1/exports/{}/photos/{}", ids[2], photos[1].id))
         .acting_as(&user)
         .attach("photo", jpeg(30, 40))
@@ -447,6 +452,49 @@ async fn stopping_an_export_erases_the_copies(app: Application) -> laravel::Resu
         .assert_no_content();
     disk.assert_missing(&file).await;
     assert_eq!(Export::query().count().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_export_ends_when_its_track_changes_storage(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    app.swap(Push::fake());
+    let track = Track::factory().on_server().create().await?;
+    let user = User::find_or_fail(track.user_id).await?;
+    let key = agent_of(&user).await?;
+    upload(&app, &track, &user, "2025-03-14").await;
+
+    // Ready without asking, because the server has the pictures. That is no approval for the phone's...
+    let export = ask(&app, &key, "export_photos", json!({ "track_id": track.id })).await;
+    assert_eq!(export["status"], "ready");
+    app.patch(format!("/api/v1/tracks/{}", track.id))
+        .acting_as(&user)
+        .json(json!({ "storage": "icloud" }))
+        .await
+        .assert_ok();
+
+    let export = ask(&app, &key, "get_export", json!({ "export_id": export["export_id"] })).await;
+    assert_eq!(export["status"], "expired");
+    app.get("/api/v1/exports").acting_as(&user).await.assert_json_count(0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn one_agent_cannot_use_up_the_exports_of_another(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let track = Track::factory().on_server().create().await?;
+    let user = User::find_or_fail(track.user_id).await?;
+    let (busy, other) = (agent_of(&user).await?, agent_of(&user).await?);
+    upload(&app, &track, &user, "2025-03-14").await;
+
+    for _ in 0..20 {
+        ask(&app, &busy, "export_photos", json!({ "track_id": track.id })).await;
+    }
+    let refused = call(&app, &busy, "export_photos", json!({ "track_id": track.id })).await;
+    assert_eq!(refused["isError"], true);
+    ask(&app, &other, "export_photos", json!({ "track_id": track.id })).await;
 
     Ok(())
 }

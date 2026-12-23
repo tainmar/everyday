@@ -12,13 +12,8 @@ struct TrackListView: View {
         NavigationStack {
             List {
                 ForEach(model.exportRequests) { request in
-                    Button { model.reviewedRequest = ReviewedRequest(id: request.id) } label: {
-                        Label(
-                            request.status == .waitingForApproval
-                                ? "“\(request.requestedBy)” is asking for photos"
-                                : "Sending photos to “\(request.requestedBy)”",
-                            systemImage: "sparkles"
-                        )
+                    Button { model.reviewedRequest = request } label: {
+                        Label(title(of: request), systemImage: "sparkles")
                     }
                 }
                 ForEach(model.tracks) { track in
@@ -55,7 +50,11 @@ struct TrackListView: View {
             }
             .navigationTitle("Everyday")
             .navigationDestination(for: UUID.self) { id in
-                if let track = model.tracks.first(where: { $0.id == id }) { TrackDetailView(track: track) }
+                if let track = model.tracks.first(where: { $0.id == id }) {
+                    TrackDetailView(track: track)
+                } else {
+                    ContentUnavailableView("This track is no longer here", systemImage: "person.crop.square")
+                }
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -76,7 +75,16 @@ struct TrackListView: View {
             .sheet(item: $editing) { track in TrackEditorView(track: track) }
             .sheet(isPresented: $showSettings) { SettingsView() }
             .sheet(isPresented: $joining) { JoinView(code: nil) }
+            .sheet(item: $model.pendingInvite) { code in JoinView(code: code) }
             .sheet(item: $model.reviewedRequest) { request in ExportRequestView(requestID: request.id) }
+        }
+    }
+
+    private func title(of request: ExportRequest) -> String {
+        switch request.status {
+        case .waitingForApproval: "“\(request.requestedBy)” is asking for photos"
+        case .copying: "Sending photos to “\(request.requestedBy)”"
+        default: "“\(request.requestedBy)” can download your photos"
         }
     }
 }
@@ -108,14 +116,14 @@ private struct TrackRow: View {
                         Image(systemName: "person.2.fill").font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                Text("\(photos.count) photos · \(Playback.dayCount(photos)) days").font(.subheadline).foregroundStyle(.secondary)
+                Text("^[\(photos.count) photo](inflect: true)").font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer()
             Image(systemName: takenToday ? "checkmark.circle.fill" : "circle.dashed")
                 .foregroundStyle(takenToday ? .green : .secondary)
         }
         .task(id: photos.last?.id) {
-            if let last = photos.last { thumbnail = await model.frame(for: last, in: track) }
+            if let last = photos.last { thumbnail = await model.thumbnail(for: last, in: track) }
         }
     }
 }

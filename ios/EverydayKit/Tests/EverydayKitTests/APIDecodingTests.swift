@@ -46,6 +46,32 @@ struct APIDecodingTests {
         #expect(request.waitingPhotoIds.count == 2)
     }
 
+    @Test func decodesATrackSharedByItsOwner() throws {
+        let json = """
+        {"id":"01a25073-d634-75e7-adb0-177fa711816e","user_id":7,"name":"Léo","subject":"person","storage":"everyday_cloud",
+         "guides":{"center_x":0.5,"eyes_y":0.42,"mouth_y":0.64,"visible":true},"timezone":"Europe/Paris",
+         "created_at":"2026-12-07T12:21:38Z","updated_at":"2026-12-07T12:21:38Z","deleted_at":null,
+         "role":"contributor","owner":{"id":7,"name":"Ana"},"members_count":2,
+         "reminder":{"mode":"off","at":null,"from":null,"until":null,"weekdays":[]},"position":0,"notify_new_photos":true}
+        """
+        let track = try APIClient.decoder.decode(Track.self, from: Data(json.utf8))
+
+        #expect(track.storage == .everydayCloud)
+        #expect(!track.isOwner && track.isShared)
+        #expect(track.owner?.displayName == "Ana")
+    }
+
+    /// The server refuses a mode without its times, so choosing one must be enough to save it.
+    @Test func everyReminderModeCarriesTheTimesItNeeds() {
+        var reminder = Reminder(mode: .random)
+        reminder.fillInTimes()
+        #expect(reminder.from == "09:00" && reminder.until == "20:00" && reminder.at == nil)
+
+        reminder = Reminder(mode: .fixed, at: "07:15")
+        reminder.fillInTimes()
+        #expect(reminder.at == "07:15")
+    }
+
     @Test func newTracksDefaultToICloud() {
         #expect(Track(name: "Me").storage == .icloud)
     }

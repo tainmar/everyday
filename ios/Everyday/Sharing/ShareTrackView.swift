@@ -33,7 +33,7 @@ struct ShareTrackView: View {
                             Text(member.user.displayName)
                             if member.user.id == model.user?.id { Text("(you)").foregroundStyle(.secondary) }
                             Spacer()
-                            Text(member.role == .owner ? "Owner" : "Contributor")
+                            Text(member.role == .owner ? "Owner" : "Can add photos")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -76,14 +76,11 @@ struct ShareTrackView: View {
 
     private var inviteSection: some View {
         Section {
-            Toggle("Anyone with the link can join", isOn: $familyLink)
+            Toggle("Several people can use the link", isOn: $familyLink)
             if let invite, let url = invite.url {
                 ShareLink(item: url, subject: Text("Join \(current.name) on Everyday"),
                           message: Text("Join \(current.name) on Everyday. Code: \(invite.code ?? "")")) {
                     Label("Send invite", systemImage: "square.and.arrow.up")
-                }
-                if let code = invite.code {
-                    LabeledContent("Code", value: code).font(.body.monospaced())
                 }
             } else {
                 Button(creatingInvite ? "Creating…" : "Create invite link") {
@@ -99,8 +96,8 @@ struct ShareTrackView: View {
             Text("Invite")
         } footer: {
             Text(familyLink
-                 ? "The link works for anyone who has it, for 7 days. Send it to a family group."
-                 : "The link works once, for 7 days. Send it in Messages, WhatsApp or AirDrop.")
+                 ? "Works for everyone who has it, for 7 days."
+                 : "Works for one person, for 7 days.")
         }
         .onChange(of: familyLink) { _, _ in invite = nil }
     }
@@ -112,16 +109,16 @@ struct ShareTrackView: View {
                     Text("Uploading \(move.done) of \(move.total)…")
                 }
             } else {
-                Button("Move to Everyday Cloud") { startMove() }
+                Button("Copy photos and share") { startMove() }
             }
             if missingAfterMove > 0 {
                 Text("\(missingAfterMove) photos aren't on this device. Open Everyday on the device that took them and try again, or delete them.")
                     .foregroundStyle(.orange)
             }
         } header: {
-            Text("Sharing needs Everyday Cloud")
+            Text("Share with family")
         } footer: {
-            Text("Other people can't add photos to your Photos library, iCloud or Drive, so shared tracks are stored on Everyday's servers. Your existing photos are uploaded once and stay where they are too. Keep the app open while it uploads.")
+            Text("To let others see and add photos, Everyday copies yours to its servers. Your originals stay where they are. Keep the app open until it's done.")
         }
     }
 

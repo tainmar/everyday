@@ -21,16 +21,10 @@ pub async fn update(Valid(input): Valid<PushToken>) -> laravel::Result<NoContent
     let token = input.token.to_ascii_lowercase();
 
     // A reinstall or a second account on the same phone reuses the token: only one session keeps it...
-    let stale = AccessToken::query()
-        .filter(AccessToken::apns_token.eq(&token) & AccessToken::id.ne(id))
-        .get()
-        .await?;
-    for mut session in stale {
-        update!(session {
-            apns_token: None::<String>
-        })
-        .await?;
-    }
+    update!(AccessToken::query().filter(AccessToken::apns_token.eq(&token) & AccessToken::id.ne(id)) {
+        apns_token: None::<String>
+    })
+    .await?;
 
     let mut session = AccessToken::find_or_fail(id).await?;
     update!(session {

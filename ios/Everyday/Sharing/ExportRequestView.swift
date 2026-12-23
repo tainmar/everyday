@@ -14,16 +14,16 @@ struct ExportRequestView: View {
         NavigationStack {
             Form {
                 if let request {
-                    if request.status == .waitingForApproval {
-                        question(request)
-                    } else {
-                        progress(request)
+                    switch request.status {
+                    case .waitingForApproval: question(request)
+                    case .copying: progress(request)
+                    default: sent(request)
                     }
                 } else {
                     ContentUnavailableView {
-                        Label("All done", systemImage: "checkmark.circle")
+                        Label("This request is over", systemImage: "checkmark.circle")
                     } description: {
-                        Text("There is nothing left to send. You can go back to your agent.")
+                        Text("You can go back to your agent. If it still needs photos, it will ask again.")
                     }
                 }
             }
@@ -44,7 +44,7 @@ struct ExportRequestView: View {
             }
             .padding(.vertical, 4)
         } footer: {
-            Text("Your phone sends reduced copies to Everyday, where this agent can download them, for example to make a video. Everyday erases them after 24 hours. What the agent downloads is out of Everyday's hands, so only approve a request you were expecting.")
+            Text("Everyday sends “\(request.requestedBy)” smaller copies and erases its own after 24 hours. What “\(request.requestedBy)” downloads, it can keep. Only say yes if you asked for this.")
         }
         Section {
             Button("Send the photos") { Task { await model.approve(request) } }
@@ -56,14 +56,29 @@ struct ExportRequestView: View {
     private func progress(_ request: ExportRequest) -> some View {
         Section {
             ProgressView(value: Double(request.ready + request.missing), total: Double(max(request.total, 1))) {
-                Text("Sending \(request.ready + request.missing) of \(request.total) photos of \(trackName(request))")
+                Text("\(model.isSendingCopies ? "Sending" : "Paused at") \(request.ready + request.missing) of \(request.total) photos of \(trackName(request))")
             }
             .padding(.vertical, 4)
         } footer: {
             Text("Keep Everyday open. If you leave, it carries on the next time you open the app.")
         }
         Section {
+            if !model.isSendingCopies {
+                Button("Try again") { Task { await model.sync() } }
+            }
             Button("Stop and erase the copies", role: .destructive) { stop(request) }
+        }
+    }
+
+    @ViewBuilder
+    private func sent(_ request: ExportRequest) -> some View {
+        Section {
+            Label("^[\(request.ready) photo](inflect: true) of \(trackName(request)) sent", systemImage: "checkmark.circle")
+        } footer: {
+            Text("“\(request.requestedBy)” can download them until \(request.expiresAt.formatted(date: .abbreviated, time: .shortened)). Then Everyday erases its copies.")
+        }
+        Section {
+            Button("Erase the copies now", role: .destructive) { stop(request) }
         }
     }
 

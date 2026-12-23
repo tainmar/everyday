@@ -30,18 +30,16 @@ pub async fn store(
 ) -> laravel::Result<Created<Session>> {
     let claims = apple.verify(&input.identity_token).await?;
 
-    let mut user = match User::first_where(User::apple_sub.eq(&claims.sub)).await? {
-        Some(user) => user,
-        None => {
-            create!(User {
-                apple_sub: &claims.sub,
-                name: input.name.clone().unwrap_or_default(),
-                email: claims.email.clone(),
-                password: laravel::str::password(48),
-            })
-            .await?
-        }
-    };
+    let mut user = User::first_or_create(
+        User::apple_sub.eq(&claims.sub),
+        create!(User {
+            name: input.name.clone().unwrap_or_default(),
+            email: claims.email.clone(),
+            password: laravel::str::password(48),
+            ..
+        }),
+    )
+    .await?;
 
     if let Some(name) = input.name.filter(|name| user.name.is_empty() && !name.is_empty()) {
         update!(user { name }).await?;

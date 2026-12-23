@@ -5,12 +5,10 @@ import Foundation
 /// The user's private CloudKit database: counts against their iCloud quota, never ours, and Apple
 /// can't hand it to us either. References are CKRecord names.
 struct ICloudStore: PhotoStore {
-    let containerID: String
-
-    private var database: CKDatabase { CKContainer(identifier: containerID).privateCloudDatabase }
+    private var database: CKDatabase { CKContainer.default().privateCloudDatabase }
 
     func save(_ jpeg: Data, photo: UUID, track: Track, day: Day, capturedAt: Date) async throws -> String {
-        guard try await CKContainer(identifier: containerID).accountStatus() == .available else {
+        guard try await CKContainer.default().accountStatus() == .available else {
             throw PhotoStoreError.notAuthorized("iCloud (sign in under Settings)")
         }
 
@@ -42,6 +40,8 @@ struct ICloudStore: PhotoStore {
     }
 
     func delete(_ reference: String) async throws {
-        _ = try await database.deleteRecord(withID: CKRecord.ID(recordName: reference))
+        do {
+            _ = try await database.deleteRecord(withID: CKRecord.ID(recordName: reference))
+        } catch let error as CKError where error.code == .unknownItem {}
     }
 }

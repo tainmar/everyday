@@ -3,11 +3,12 @@ import Photos
 import UIKit
 
 /// One album per track in the user's Photos library ("Everyday · Rex"). References are PHAsset
-/// local identifiers, which are per-device: on a new phone the app re-matches by album + date.
+/// local identifiers, which are per-device: a new phone can't find these photos again.
 struct PhotosLibraryStore: PhotoStore {
     func save(_ jpeg: Data, photo: UUID, track: Track, day: Day, capturedAt: Date) async throws -> String {
-        try await authorize()
-        let album = try await album(named: "Everyday · \(track.name)")
+        // With access to selected photos only, iOS lets the app add photos but not make albums...
+        let access = try await authorize()
+        let album = access == .limited ? nil : try await self.album(named: "Everyday · \(track.name)")
         let created = Identifier()
 
         try await PHPhotoLibrary.shared().performChanges {
@@ -15,7 +16,7 @@ struct PhotosLibraryStore: PhotoStore {
             request.addResource(with: .photo, data: jpeg, options: nil)
             request.creationDate = capturedAt
             created.value = request.placeholderForCreatedAsset?.localIdentifier
-            if let placeholder = request.placeholderForCreatedAsset {
+            if let album, let placeholder = request.placeholderForCreatedAsset {
                 PHAssetCollectionChangeRequest(for: album)?.addAssets([placeholder] as NSArray)
             }
         }
@@ -25,7 +26,7 @@ struct PhotosLibraryStore: PhotoStore {
     }
 
     func load(_ reference: String) async throws -> Data {
-        try await authorize()
+        _ = try await authorize()
         guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [reference], options: nil).firstObject else {
             throw PhotoStoreError.notFound
         }
@@ -42,18 +43,22 @@ struct PhotosLibraryStore: PhotoStore {
     }
 
     func delete(_ reference: String) async throws {
+        _ = try await authorize()
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: [reference], options: nil)
         guard assets.count > 0 else { return }
-        try await PHPhotoLibrary.shared().performChanges {
-            PHAssetChangeRequest.deleteAssets(assets)
+        do {
+            try await PHPhotoLibrary.shared().performChanges { PHAssetChangeRequest.deleteAssets(assets) }
+        } catch let error as PHPhotosError where error.code == .userCancelled {
+            throw CancellationError()
         }
     }
 
-    private func authorize() async throws {
+    private func authorize() async throws -> PHAuthorizationStatus {
         let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         guard status == .authorized || status == .limited else {
             throw PhotoStoreError.notAuthorized("your photo library")
         }
+        return status
     }
 
     private func album(named title: String) async throws -> PHAssetCollection {

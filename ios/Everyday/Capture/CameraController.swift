@@ -2,7 +2,7 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
-final class CameraController: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
+final class CameraController: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, @unchecked Sendable {
     let session = AVCaptureSession()
     @Published private(set) var position: AVCaptureDevice.Position = .front
     @Published private(set) var isAuthorized = false

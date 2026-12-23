@@ -23,16 +23,9 @@ public enum Playback {
         let ordered = ordered(photos)
         guard mode == .onePerDay else { return ordered }
 
-        var picked: [Photo] = []
-        var index = ordered.startIndex
-        while index < ordered.endIndex {
-            let day = ordered[index].takenOn
-            let end = ordered[index...].firstIndex { $0.takenOn != day } ?? ordered.endIndex
-            let sameDay = ordered[index..<end]
-            picked.append(sameDay.first { $0.alignment.map(AlignmentMath.isPlausible) == true } ?? sameDay.first!)
-            index = end
+        return Dictionary(grouping: ordered, by: \.takenOn).sorted { $0.key < $1.key }.map { _, day in
+            day.first { $0.alignment.map(AlignmentMath.isPlausible) == true } ?? day[0]
         }
-        return picked
     }
 
     public static func dayCount(_ photos: [Photo]) -> Int {

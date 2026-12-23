@@ -7,10 +7,8 @@ import UIKit
 /// "Everyday/<track>" folder the user owns. Uses the narrow `drive.file` scope: the app only ever
 /// sees files it created.
 struct GoogleDriveStore: PhotoStore {
-    let auth: GoogleAuth
-
     func save(_ jpeg: Data, photo: UUID, track: Track, day: Day, capturedAt: Date) async throws -> String {
-        let token = try await auth.accessToken()
+        let token = try await GoogleAuth.shared.accessToken()
         let folder = try await folderID(path: ["Everyday", track.name], token: token)
 
         let boundary = "everyday-\(UUID().uuidString)"
@@ -35,7 +33,7 @@ struct GoogleDriveStore: PhotoStore {
 
     func load(_ reference: String) async throws -> Data {
         var request = URLRequest(url: URL(string: "https://www.googleapis.com/drive/v3/files/\(reference)?alt=media")!)
-        request.setValue("Bearer \(try await auth.accessToken())", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(try await GoogleAuth.shared.accessToken())", forHTTPHeaderField: "Authorization")
         let (data, response) = try await URLSession.shared.data(for: request)
         switch (response as? HTTPURLResponse)?.statusCode {
         case 200: return data
@@ -47,8 +45,11 @@ struct GoogleDriveStore: PhotoStore {
     func delete(_ reference: String) async throws {
         var request = URLRequest(url: URL(string: "https://www.googleapis.com/drive/v3/files/\(reference)")!)
         request.httpMethod = "DELETE"
-        request.setValue("Bearer \(try await auth.accessToken())", forHTTPHeaderField: "Authorization")
-        _ = try await URLSession.shared.data(for: request)
+        request.setValue("Bearer \(try await GoogleAuth.shared.accessToken())", forHTTPHeaderField: "Authorization")
+        let (_, response) = try await URLSession.shared.data(for: request)
+        guard let status = (response as? HTTPURLResponse)?.statusCode, status == 404 || (200..<300).contains(status) else {
+            throw PhotoStoreError.unreachable("Google Drive")
+        }
     }
 
     private func folderID(path: [String], token: String) async throws -> String {
@@ -93,29 +94,24 @@ struct GoogleDriveStore: PhotoStore {
 final class GoogleAuth: NSObject, ASWebAuthenticationPresentationContextProviding {
     static let shared = GoogleAuth()
 
-    private var accessTokenValue: String?
+    private var token: String?
     private var expiresAt = Date.distantPast
-
-    nonisolated func accessToken() async throws -> String {
-        if let token = await MainActor.run(body: { self.validToken }) { return token }
-        return try await refreshOrSignIn()
-    }
-
-    var isConnected: Bool { Keychain.get("google.refresh") != nil }
+    private var session: ASWebAuthenticationSession?
 
     func disconnect() {
         Keychain.set(nil, for: "google.refresh")
-        accessTokenValue = nil
+        token = nil
     }
 
-    private var validToken: String? {
-        expiresAt > Date().addingTimeInterval(60) ? accessTokenValue : nil
-    }
-
-    private nonisolated func refreshOrSignIn() async throws -> String {
+    func accessToken() async throws -> String {
+        if let token, expiresAt > Date().addingTimeInterval(60) { return token }
         guard let clientID = Config.googleClientID else { throw PhotoStoreError.notConfigured("Google Drive") }
         if let refresh = Keychain.get("google.refresh") {
-            return try await exchange(["client_id": clientID, "grant_type": "refresh_token", "refresh_token": refresh])
+            do {
+                return try await exchange(["client_id": clientID, "grant_type": "refresh_token", "refresh_token": refresh])
+            } catch PhotoStoreError.notAuthorized {
+                disconnect() // Access was withdrawn: ask again below.
+            }
         }
 
         let verifier = Self.randomVerifier()
@@ -144,51 +140,51 @@ final class GoogleAuth: NSObject, ASWebAuthenticationPresentationContextProvidin
         ])
     }
 
-    private nonisolated func authenticate(url: URL, scheme: String) async throws -> URL {
-        try await withCheckedThrowingContinuation { continuation in
-            Task { @MainActor in
-                let session = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { url, error in
-                    if let url { continuation.resume(returning: url) } else {
-                        continuation.resume(throwing: error ?? PhotoStoreError.notAuthorized("Google Drive"))
-                    }
+    private func authenticate(url: URL, scheme: String) async throws -> URL {
+        defer { session = nil }
+        return try await withCheckedThrowingContinuation { continuation in
+            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { url, error in
+                if let url { continuation.resume(returning: url) } else {
+                    continuation.resume(throwing: error ?? PhotoStoreError.notAuthorized("Google Drive"))
                 }
-                session.presentationContextProvider = self
-                session.start()
             }
+            session.presentationContextProvider = self
+            session.start()
+            self.session = session
         }
     }
 
-    private nonisolated func exchange(_ form: [String: String]) async throws -> String {
+    private func exchange(_ form: [String: String]) async throws -> String {
         var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = form.map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")" }
             .joined(separator: "&").data(using: .utf8)
 
-        let (data, _) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        // Google answers 400 to a withdrawn or used code; anything else may pass...
+        guard let status = (response as? HTTPURLResponse)?.statusCode, status < 500 else {
+            throw PhotoStoreError.unreachable("Google Drive")
+        }
         let json = (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
         guard let token = json["access_token"] as? String else { throw PhotoStoreError.notAuthorized("Google Drive") }
         if let refresh = json["refresh_token"] as? String { Keychain.set(refresh, for: "google.refresh") }
-        let lifetime = json["expires_in"] as? Double ?? 3600
-        await MainActor.run {
-            self.accessTokenValue = token
-            self.expiresAt = Date().addingTimeInterval(lifetime)
-        }
+        self.token = token
+        expiresAt = Date().addingTimeInterval(json["expires_in"] as? Double ?? 3600)
         return token
     }
 
     nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         MainActor.assumeIsolated {
-            UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first ?? ASPresentationAnchor()
+            UIApplication.shared.activeWindow ?? ASPresentationAnchor()
         }
     }
 
-    // Pure helpers, called from nonisolated code: they must not inherit the type's @MainActor...
-    private nonisolated static func reversed(_ clientID: String) -> String {
+    private static func reversed(_ clientID: String) -> String {
         clientID.split(separator: ".").reversed().joined(separator: ".")
     }
 
-    private nonisolated static func randomVerifier() -> String {
+    private static func randomVerifier() -> String {
         var bytes = [UInt8](repeating: 0, count: 32)
         _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
         return Data(bytes).base64URLEncoded

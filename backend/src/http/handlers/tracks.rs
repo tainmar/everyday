@@ -6,6 +6,7 @@ use laravel::str::Uuid;
 use laravel::validation::Sometimes;
 use serde::Serialize;
 
+use crate::exports;
 use crate::models::{Guides, Photo, Reminder, Role, Storage, Subject, Track, TrackMember, TrackPolicy, User};
 use crate::trash;
 
@@ -173,17 +174,14 @@ pub async fn update(
     }
 
     if input.changes_personal_settings() {
-        let mut member = match TrackMember::of(&user, &track).await? {
-            Some(member) => member,
-            None => {
-                create!(TrackMember {
-                    track: &track,
-                    user: &user,
-                    reminder: Reminder::default(),
-                })
-                .await?
-            }
-        };
+        let mut member = TrackMember::first_or_create(
+            TrackMember::track_id.eq(track.id) & TrackMember::user_id.eq(user.id),
+            create!(TrackMember {
+                reminder: Reminder::default(),
+                ..
+            }),
+        )
+        .await?;
         let mut changes = member.update();
         if let Some(reminder) = input.reminder.present() {
             changes = changes.reminder(reminder.clone());
@@ -198,6 +196,13 @@ pub async fn update(
     }
 
     if input.changes_track_settings() {
+        if input.storage.present().is_some_and(|to| *to != track.storage) {
+            // What the owner approved, or didn't have to, was about the old storage: the agent asks again...
+            exports::erase_copies_of_track(&track).await?;
+            // They point into the old storage. Without them, a device-side track finds its photos in
+            // the inbox, and the app saves them in the new storage...
+            track.photos().update().device_ref(None::<String>).await?;
+        }
         update!(track { ..input }).await?;
     }
 
@@ -242,25 +247,17 @@ pub async fn authorize_owner(user: &User, track: &Track) -> laravel::Result<()> 
     laravel::abort_unless(TrackPolicy::manage(user, track), 403)
 }
 
-/// Shared tracks must live on Everyday Cloud (contributors can't write to the owner's Photos,
-/// iCloud or Drive), and a track only moves there once every photo's pixels have been uploaded.
+/// The server can't reach into anyone's Photos, iCloud or Drive, so a track only moves once every
+/// photo has been uploaded. Shared tracks stay on Everyday Cloud: contributors can't reach either.
 async fn ensure_storage_can_change(track: &Track, to: Storage) -> laravel::Result<()> {
     if to == track.storage {
         return Ok(());
     }
-    if to.is_on_server() {
-        let missing = track
-            .photos()
-            .filter(Photo::blob_path.is_null() & Photo::deleted_at.is_null())
-            .count()
-            .await?;
-        if missing > 0 {
-            laravel::abort!(
-                422,
-                "{missing} photos still need uploading before this track can move to Everyday Cloud."
-            );
-        }
-    } else if contributors(track).await? > 0 {
+    let missing = track.live_photos().filter(Photo::blob_path.is_null()).count().await?;
+    if missing > 0 {
+        laravel::abort!(422, "{missing} photos still need uploading before this track can move.");
+    }
+    if !to.is_on_server() && contributors(track).await? > 0 {
         laravel::abort!(
             422,
             "Shared tracks stay on Everyday Cloud. Remove the other members first."

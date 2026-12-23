@@ -314,6 +314,45 @@ async fn a_track_moves_to_the_cloud_once_every_photo_is_uploaded(app: Applicatio
         .assert_ok();
     assert_eq!(Track::find_or_fail(track.id).await?.storage, Storage::EverydayCloud);
 
+    // And on to another storage: the app finds the photos in the inbox and saves them there...
+    app.patch(format!("/api/v1/tracks/{}", track.id))
+        .acting_as(&owner)
+        .json(json!({ "storage": "icloud" }))
+        .await
+        .assert_ok();
+    assert_eq!(Photo::find_or_fail(photo.id).await?.device_ref, None);
+    app.get("/api/v1/inbox")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_track_cannot_leave_its_photos_in_the_old_storage(app: Application) -> laravel::Result<()> {
+    let track = Track::factory().create().await?;
+    let owner = User::find_or_fail(track.user_id).await?;
+    let edit = async |storage: &str| {
+        app.patch(format!("/api/v1/tracks/{}", track.id))
+            .acting_as(&owner)
+            .json(json!({ "storage": storage }))
+            .await
+    };
+
+    edit("google_drive").await.assert_ok();
+    create!(Photo {
+        track: &track,
+        taken_on: laravel::time::today(),
+        captured_at: laravel::now(),
+        source: app::models::Source::Camera,
+        device_ref: "drive/1",
+    })
+    .await?;
+    edit("google_drive").await.assert_ok();
+    edit("icloud").await.assert_unprocessable();
+
     Ok(())
 }
 

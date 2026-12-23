@@ -5,7 +5,7 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 
 use crate::exports;
-use crate::models::{AccessToken, Export, ExportStatus, Track, User};
+use crate::models::{AccessToken, Export, ExportStatus, Storage, Track, User};
 
 /// A request the phone shows its owner, and what is left to send once they said yes.
 #[derive(Serialize)]
@@ -23,34 +23,24 @@ pub struct ExportResource {
     pub created_at: Timestamp,
 }
 
-/// Only what needs this phone: requests to approve, and approved ones with pictures left to send.
+/// Every open request for pictures that only a phone has: to approve, being sent, or sent and still
+/// there for the agent to download.
 pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Json<Vec<ExportResource>>> {
     let open = Export::query()
-        .filter(
-            Export::user_id.eq(user.id)
-                & Export::declined_at.is_null()
-                & Export::files_purged_at.is_null()
-                & Export::expires_at.gt(laravel::now().timestamp()),
+        .filter(Export::user_id.eq(user.id) & Export::open())
+        .has_where(
+            Export::track,
+            Track::deleted_at.is_null() & Track::storage.ne(Storage::EverydayCloud),
         )
         .oldest(Export::created_at)
         .get()
         .await?;
 
-    let mut waiting = Vec::new();
+    let mut resources = Vec::with_capacity(open.len());
     for export in open {
-        let track = Track::find_or_fail(export.track_id).await?;
-        if track.deleted_at.is_some() || track.storage.is_on_server() {
-            continue;
-        }
-        let resource = resource(export).await?;
-        if matches!(
-            resource.status,
-            ExportStatus::WaitingForApproval | ExportStatus::Copying
-        ) {
-            waiting.push(resource);
-        }
+        resources.push(resource(export).await?);
     }
-    Ok(Json(waiting))
+    Ok(Json(resources))
 }
 
 /// Declines the request, or stops an approved one. Copies already sent are erased at once.

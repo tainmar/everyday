@@ -25,28 +25,29 @@ pub async fn update(
     ensure_open(&user, &export)?;
     laravel::abort_if(export.approved_at.is_none(), 409)?;
     ensure_live(&photo)?;
-    let mut frame = ExportPhoto::first_where(ExportPhoto::export_id.eq(export.id) & ExportPhoto::photo_id.eq(photo.id))
-        .await?
-        .or_abort(404)?;
+    let frame = ExportPhoto::query().filter(ExportPhoto::export_id.eq(export.id) & ExportPhoto::photo_id.eq(photo.id));
+    laravel::abort_unless(frame.clone().exists().await?, 404)?;
 
     let Some(file) = &input.photo else {
         update!(frame { is_missing: true }).await?;
         return Ok(NoContent);
     };
     let path = file.store_as(export.directory(), format!("{}.jpg", photo.id)).await?;
-
-    // Declining, expiry or erasing may have cleaned up while this copy was on its way in...
-    let export = Export::find_or_fail(export.id).await?;
-    let photo = Photo::find_or_fail(photo.id).await?;
-    if !export.is_open() || photo.deleted_at.is_some() {
-        storage::delete(&path).await?;
-        laravel::abort!(410, "This export is closed.");
-    }
     update!(frame {
-        path: Some(path),
+        path: Some(path.clone()),
         is_missing: false,
     })
     .await?;
+
+    // Whatever closes an export marks it first and erases after, so one of the two sees this copy...
+    let is_wanted = Export::find(export.id).await?.is_some_and(|export| export.is_open())
+        && Photo::find(photo.id)
+            .await?
+            .is_some_and(|photo| photo.deleted_at.is_none());
+    if !is_wanted {
+        storage::delete(&path).await?;
+        laravel::abort!(410, "This export is closed.");
+    }
 
     Ok(NoContent)
 }

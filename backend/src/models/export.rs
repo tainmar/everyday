@@ -1,3 +1,4 @@
+use laravel::db::Condition;
 use laravel::model::{BelongsTo, HasMany, model};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -33,9 +34,15 @@ pub struct Export {
 }
 
 impl Export {
-    /// Under the user's own directory, so deleting the account erases it too.
     pub fn directory(&self) -> String {
-        format!("users/{}/exports/{}", self.user_id, self.id)
+        format!("exports/{}/{}", self.user_id, self.id)
+    }
+
+    /// Its copies can still be used. The same rule as `is_open`, for queries.
+    pub fn open() -> Condition {
+        Export::declined_at.is_null()
+            & Export::files_purged_at.is_null()
+            & Export::expires_at.gt(laravel::now().timestamp())
     }
 
     pub fn is_open(&self) -> bool {

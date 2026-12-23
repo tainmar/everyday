@@ -81,19 +81,7 @@ pub async fn index(
 ) -> laravel::Result<Json<PhotoPage>> {
     authorize(&user, &track).await?;
 
-    // A day can hold any number of photos, so the cursor walks (day, moment, id), never the day alone...
-    let mut query = track
-        .photos()
-        .filter(Photo::deleted_at.is_null())
-        .order_by(Photo::taken_on)
-        .order_by(Photo::captured_at)
-        .order_by(Photo::id);
-    if let Some(from) = filters.from {
-        query = query.filter(Photo::taken_on.ge(from));
-    }
-    if let Some(to) = filters.to {
-        query = query.filter(Photo::taken_on.le(to));
-    }
+    let mut query = track.playback(filters.from, filters.to);
     if let Some(since) = filters.changed_since {
         query = query.filter(Photo::updated_at.ge(since));
     }
@@ -184,6 +172,10 @@ pub async fn store(
         }
     };
 
+    if let Some(path) = &photo.blob_path {
+        ensure_not_erased(id, path).await?;
+    }
+
     // The photo is saved; a push failure must not turn the upload into an error...
     if let Err(error) = notifications::photo_added(&track, &photo, &user).await {
         laravel::report(error);
@@ -256,6 +248,22 @@ async fn discard(path: Option<&str>) {
     }
 }
 
+/// An upload can take minutes, and its photo, track or account may be erased meanwhile. Erasing marks
+/// the row first and deletes files after, so checking once the row has its file leaves no gap.
+pub async fn ensure_not_erased(id: Uuid, path: &str) -> laravel::Result<()> {
+    let photo = Photo::query()
+        .filter(Photo::id.eq(id))
+        .with(Photo::track)
+        .first()
+        .await?;
+    match photo {
+        Some(photo) if photo.deleted_at.is_none() && photo.track.deleted_at.is_none() => return Ok(()),
+        Some(photo) => trash::purge_photo(photo).await?,
+        None => storage::delete(path).await?,
+    }
+    laravel::abort!(404)
+}
+
 /// Photos in Recently Deleted answer 404 everywhere but restore and erase.
 pub fn ensure_live(photo: &Photo) -> laravel::Result<()> {
     laravel::abort_if(photo.deleted_at.is_some(), 404)
@@ -268,7 +276,7 @@ pub async fn resource(photo: Photo) -> laravel::Result<PhotoResource> {
     };
 
     Ok(PhotoResource {
-        has_blob: photo.has_blob(),
+        has_blob: photo.blob_path.is_some(),
         photo,
         download_url,
     })

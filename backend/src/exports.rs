@@ -4,14 +4,14 @@
 //! pictures: the phone asks its owner, then sends playback-size copies that are erased 24 hours
 //! later. Nothing leaves the phone without that approval.
 
-use std::collections::BTreeMap;
-
-use laravel::db;
-use laravel::model::{create, update};
+use laravel::db::{self, Condition};
+use laravel::model::{create, row, update};
 use laravel::prelude::*;
 use laravel::storage;
 use laravel::str::Uuid;
 use laravel::time::civil::Date;
+use rmcp::schemars::{self, JsonSchema};
+use serde::Deserialize;
 
 use crate::models::{AccessToken, Export, ExportPhoto, ExportStatus, Photo, Track, User};
 
@@ -19,21 +19,18 @@ pub const LIFETIME_HOURS: i64 = 24;
 pub const MAX_PICTURES: usize = 5000;
 const MAX_OPEN_EXPORTS: u64 = 20;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Frames {
+// Not a doc comment: this is also an MCP argument, and agents would read it as its description...
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Pictures {
+    #[default]
     OnePerDay,
     EveryPhoto,
 }
 
-pub struct Selection {
-    pub from: Option<Date>,
-    pub to: Option<Date>,
-    pub frames: Frames,
-}
-
 /// Of the pictures still on the track: how many can be downloaded, how many the phone has yet to
 /// send, and how many it could not find.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, db::FromRow)]
 pub struct Progress {
     pub total: i64,
     pub ready: i64,
@@ -41,9 +38,16 @@ pub struct Progress {
     pub missing: i64,
 }
 
-pub async fn create(user: &User, track: &Track, key: &AccessToken, selection: Selection) -> laravel::Result<Export> {
+pub async fn create(
+    user: &User,
+    track: &Track,
+    key: &AccessToken,
+    from: Option<Date>,
+    to: Option<Date>,
+    pictures: Pictures,
+) -> laravel::Result<Export> {
     let open = Export::query()
-        .filter(Export::user_id.eq(user.id) & Export::files_purged_at.is_null())
+        .filter(Export::access_token_id.eq(key.id) & Export::open())
         .count()
         .await?;
     if open >= MAX_OPEN_EXPORTS {
@@ -53,7 +57,7 @@ pub async fn create(user: &User, track: &Track, key: &AccessToken, selection: Se
         );
     }
 
-    let photos = select(track, &selection).await?;
+    let photos = select(track.playback(from, to).get().await?, pictures);
     if photos.is_empty() {
         laravel::abort!(422, "This track has no photos in that period.");
     }
@@ -86,90 +90,45 @@ pub async fn create(user: &User, track: &Track, key: &AccessToken, selection: Se
             expires_at: now.plus(LIFETIME_HOURS.hours()),
         })
         .await?;
-        for chunk in photos.chunks(1000) {
-            let rows: Vec<Row> = chunk
-                .iter()
-                .map(|photo| Row {
-                    export_id: export.id,
-                    photo_id: photo.id,
-                })
-                .collect();
-            db::query!("INSERT INTO export_photos (export_id, photo_id) VALUES {...rows(export_id, photo_id)}")
-                .insert()
-                .await?;
-        }
+        ExportPhoto::insert(photos.iter().map(|photo_id| {
+            row!(ExportPhoto {
+                export_id: export.id,
+                photo_id: *photo_id
+            })
+        }))
+        .await?;
         Ok(export)
     })
     .await
 }
 
-struct Row {
-    export_id: Uuid,
-    photo_id: Uuid,
-}
-
 /// The same choice as the app's player: every photo in order, or each day's first photo with a
 /// usable face, else its first.
-async fn select(track: &Track, selection: &Selection) -> laravel::Result<Vec<Photo>> {
-    let mut query = track
-        .photos()
-        .filter(Photo::deleted_at.is_null())
-        .order_by(Photo::taken_on)
-        .order_by(Photo::captured_at)
-        .order_by(Photo::id);
-    if let Some(from) = selection.from {
-        query = query.filter(Photo::taken_on.ge(from));
+fn select(photos: Vec<Photo>, pictures: Pictures) -> Vec<Uuid> {
+    match pictures {
+        Pictures::EveryPhoto => photos.iter().map(|photo| photo.id).collect(),
+        Pictures::OnePerDay => photos
+            .chunk_by(|a, b| a.taken_on == b.taken_on)
+            .map(|day| day.iter().find(|photo| photo.has_usable_face()).unwrap_or(&day[0]).id)
+            .collect(),
     }
-    if let Some(to) = selection.to {
-        query = query.filter(Photo::taken_on.le(to));
-    }
-    let photos = query.get().await?;
-    if selection.frames == Frames::EveryPhoto {
-        return Ok(photos);
-    }
-
-    let mut days: BTreeMap<Date, Photo> = BTreeMap::new();
-    for photo in photos {
-        match days.get(&photo.taken_on) {
-            Some(picked) if is_aligned(picked) || !is_aligned(&photo) => {}
-            _ => {
-                days.insert(photo.taken_on, photo);
-            }
-        }
-    }
-    Ok(days.into_values().collect())
-}
-
-fn is_aligned(photo: &Photo) -> bool {
-    photo
-        .alignment
-        .as_ref()
-        .is_some_and(|alignment| alignment.is_plausible())
 }
 
 pub async fn progress(export: &Export) -> laravel::Result<Progress> {
-    #[derive(Default, db::FromRow)]
-    struct Counts {
-        total: i64,
-        ready: i64,
-        missing: i64,
-    }
-    let counts: Counts = db::query!(
+    let progress = db::query!(
         "SELECT COUNT(*) AS total,
-                COUNT(*) FILTER (WHERE export_photos.path IS NOT NULL OR photos.blob_path IS NOT NULL) AS ready,
-                COUNT(*) FILTER (WHERE export_photos.path IS NULL AND photos.blob_path IS NULL AND export_photos.is_missing) AS missing
-         FROM export_photos JOIN photos ON photos.id = export_photos.photo_id
-         WHERE export_photos.export_id = {export.id} AND photos.deleted_at IS NULL"
+                COUNT(*) FILTER (WHERE file IS NOT NULL) AS ready,
+                COUNT(*) FILTER (WHERE file IS NULL AND NOT is_missing) AS waiting,
+                COUNT(*) FILTER (WHERE file IS NULL AND is_missing) AS missing
+         FROM (
+             SELECT COALESCE(photos.blob_path, export_photos.path) AS file, export_photos.is_missing
+             FROM export_photos JOIN photos ON photos.id = export_photos.photo_id
+             WHERE export_photos.export_id = {export.id} AND photos.deleted_at IS NULL
+         ) AS pictures"
     )
     .select_one_as()
-    .await?
-    .unwrap_or_default();
-    Ok(Progress {
-        total: counts.total,
-        ready: counts.ready,
-        missing: counts.missing,
-        waiting: counts.total - counts.ready - counts.missing,
-    })
+    .await?;
+    Ok(progress.unwrap_or_default())
 }
 
 pub fn status(export: &Export, progress: &Progress) -> ExportStatus {
@@ -221,8 +180,15 @@ pub async fn decline(export: &mut Export) -> laravel::Result<()> {
     erase(export).await
 }
 
-/// Files first, then the rows, so a failure is retried rather than forgotten.
+/// Closed first, so a copy still on its way in is refused. Then files before rows: whatever fails
+/// here is retried by `purge_expired`.
 async fn erase(export: &mut Export) -> laravel::Result<()> {
+    if export.is_open() {
+        update!(export {
+            expires_at: laravel::now().timestamp()
+        })
+        .await?;
+    }
     storage::delete_directory(&export.directory()).await?;
     export.frames().delete().await?;
     update!(export {
@@ -231,13 +197,8 @@ async fn erase(export: &mut Export) -> laravel::Result<()> {
     .await
 }
 
-/// Revoking an API key ends its exports: the key is deleted next, and the rows cascade.
 pub async fn erase_all_of(key: &AccessToken) -> laravel::Result<()> {
-    let exports = Export::query().filter(Export::access_token_id.eq(key.id)).get().await?;
-    for export in exports {
-        storage::delete_directory(&export.directory()).await?;
-    }
-    Ok(())
+    erase_where(Export::access_token_id.eq(key.id)).await
 }
 
 /// "Erase now" must not leave a copy behind in an export.
@@ -256,8 +217,12 @@ pub async fn erase_copies_of_photo(photo: &Photo) -> laravel::Result<()> {
 }
 
 pub async fn erase_copies_of_track(track: &Track) -> laravel::Result<()> {
+    erase_where(Export::track_id.eq(track.id)).await
+}
+
+async fn erase_where(condition: Condition) -> laravel::Result<()> {
     let exports = Export::query()
-        .filter(Export::track_id.eq(track.id) & Export::files_purged_at.is_null())
+        .filter(condition & Export::files_purged_at.is_null())
         .get()
         .await?;
     for mut export in exports {

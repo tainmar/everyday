@@ -26,12 +26,8 @@ struct CaptureView: View {
                     } description: {
                         Text("Allow camera access in Settings to take today's photo.")
                     } actions: {
-                        Button("Open Settings") {
-                            if let url = URL(string: UIApplication.openSettingsURLString) {
-                                UIApplication.shared.open(url)
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
+                        Link("Open Settings", destination: URL(string: UIApplication.openSettingsURLString)!)
+                            .buttonStyle(.borderedProminent)
                     }
                     .background(.black)
                 } else {
@@ -47,11 +43,14 @@ struct CaptureView: View {
 
             if captured == nil {
                 HStack {
-                    Image(systemName: "square.on.square.dashed")
-                        .accessibilityHidden(true)
-                    Slider(value: $ghostOpacity, in: 0...0.8)
-                        .disabled(ghost == nil)
-                        .accessibilityLabel("Previous photo overlay")
+                    if ghost != nil {
+                        Image(systemName: "square.on.square.dashed")
+                            .accessibilityHidden(true)
+                        Slider(value: $ghostOpacity, in: 0...0.8)
+                            .accessibilityLabel("Previous photo overlay")
+                    } else {
+                        Spacer()
+                    }
                     Toggle(isOn: $showGuides) { Image(systemName: "grid") }
                         .toggleStyle(.button)
                         .accessibilityLabel("Guides")
@@ -96,7 +95,7 @@ struct CaptureView: View {
         guard let captured else { return }
         isSaving = true
         Task {
-            await model.capture(captured, for: track, on: model.today(for: track), source: .camera)
+            await model.capture(captured, for: track, source: .camera)
             isSaving = false
             dismiss()
         }

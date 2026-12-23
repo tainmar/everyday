@@ -1,5 +1,5 @@
 use laravel::auth::Authenticate;
-use laravel::http::middleware::{LimitUploads, Throttle, ValidateSignature};
+use laravel::http::middleware::{LimitUploads, Throttle, Timeout, ValidateSignature};
 use laravel::prelude::*;
 
 use crate::http::guards::{AnyToken, ApiKeys, DeviceTokens};
@@ -12,6 +12,12 @@ use crate::http::middleware::throttle_tokens;
 
 const AGENTS_GUIDE: &str = include_str!("../../docs/agents.md");
 const MAKE_VIDEO: &str = include_str!("../../docs/make-video.py");
+
+/// The usual 30 seconds is too short to receive a photo over a slow connection, or to erase years of
+/// them from the bucket one by one...
+fn slow() -> Timeout {
+    Timeout::after(10.minutes())
+}
 
 pub fn routes(route: &mut Router) {
     route.get("/agents.md", async || {
@@ -55,7 +61,7 @@ pub fn routes(route: &mut Router) {
                 route.get("/tracks/{track}/photos", photos::index);
                 route
                     .post("/tracks/{track}/photos", photos::store)
-                    .middleware(LimitUploads::megabytes(25));
+                    .middleware((LimitUploads::megabytes(25), slow()));
                 route.get("/tracks/{track}/photos/{photo}", photos::show);
                 route.get("/tracks/{track}/members", members::index);
             });
@@ -66,21 +72,23 @@ pub fn routes(route: &mut Router) {
             .middleware(throttle_tokens)
             .scope_bindings()
             .group(|route| {
-                route.delete("/me", me::destroy);
+                route.delete("/me", me::destroy).middleware(slow());
                 route.delete("/auth/token", device_tokens::destroy);
                 route.put("/auth/token/push", push_tokens::update);
                 route.delete("/auth/token/push", push_tokens::destroy);
-                route.patch("/tracks/{track}", tracks::update);
-                route.delete("/tracks/{track}", tracks::destroy);
+                route.patch("/tracks/{track}", tracks::update).middleware(slow());
+                route.delete("/tracks/{track}", tracks::destroy).middleware(slow());
                 route.post("/tracks/{track}/restore", track_restorations::store);
                 route.post("/tracks/{track}/photos/{photo}/restore", photo_restorations::store);
                 route.get("/recently-deleted", recently_deleted::index);
-                route.delete("/recently-deleted", recently_deleted::destroy);
+                route
+                    .delete("/recently-deleted", recently_deleted::destroy)
+                    .middleware(slow());
                 route.patch("/tracks/{track}/photos/{photo}", photos::update);
                 route.delete("/tracks/{track}/photos/{photo}", photos::destroy);
                 route
                     .put("/tracks/{track}/photos/{photo}/blob", photo_blobs::update)
-                    .middleware(LimitUploads::megabytes(25));
+                    .middleware((LimitUploads::megabytes(25), slow()));
                 route.delete("/tracks/{track}/photos/{photo}/blob", photo_blobs::destroy);
                 route.get("/tracks/{track}/invites", invites::index);
                 route.post("/tracks/{track}/invites", invites::store);
@@ -91,16 +99,18 @@ pub fn routes(route: &mut Router) {
                     .middleware(Throttle::per_minute(30).bucket("invites"));
                 route.get("/inbox", inbox::index);
                 route.get("/exports", exports::index);
-                route.delete("/exports/{export}", exports::destroy);
+                route.delete("/exports/{export}", exports::destroy).middleware(slow());
                 route.post("/exports/{export}/approval", export_approvals::store);
                 // The handler checks that the photo is part of the export...
                 route
                     .put("/exports/{export}/photos/{photo}", export_photos::update)
                     .without_scoped_bindings()
-                    .middleware(LimitUploads::megabytes(8));
+                    .middleware((LimitUploads::megabytes(8), slow()));
                 route.get("/api-keys", api_keys::index);
                 route.post("/api-keys", api_keys::store);
-                route.delete("/api-keys/{access_token}", api_keys::destroy);
+                route
+                    .delete("/api-keys/{access_token}", api_keys::destroy)
+                    .middleware(slow());
             });
     });
 }

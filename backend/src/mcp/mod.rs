@@ -9,15 +9,15 @@ use std::sync::Arc;
 use laravel::axum::body::Body;
 use laravel::axum::extract::Request;
 use laravel::axum::response::Response;
+use laravel::context::Context;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, ListToolsResult, PaginatedRequestParams,
+    CallToolRequestParams, CallToolResponse, Implementation, ListToolsResult, PaginatedRequestParams,
     ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData, RoleServer, ServerHandler};
-use tokio::sync::{mpsc, oneshot};
 
 use crate::models::{AccessToken, User};
 
@@ -34,19 +34,13 @@ pub struct Agent {
     pub key: AccessToken,
 }
 
-type Outcome = Result<CallToolResult, ErrorData>;
-
-struct Call {
-    request: CallToolRequestParams,
-    reply: oneshot::Sender<Outcome>,
-}
-
-/// `rmcp` runs tools on tasks of its own, where Laravel's request context (database, storage, URLs)
-/// isn't set. So its handler only forwards calls, and they run here, inside the request.
 pub async fn serve(agent: Agent, request: Request) -> Response {
-    let (calls, mut inbox) = mpsc::channel(8);
+    let server = Server {
+        agent: Arc::new(agent),
+        context: Context::current().expect("handling a request"),
+    };
     let service = StreamableHttpService::new(
-        move || Ok(Forwarder { calls: calls.clone() }),
+        move || Ok(server.clone()),
         Arc::new(NeverSessionManager::default()),
         // Every request carries an API key, so the Host allow-list for unauthenticated local servers
         // adds nothing. Browsers are refused: no agent calls this from a web page...
@@ -56,25 +50,17 @@ pub async fn serve(agent: Agent, request: Request) -> Response {
             .disable_allowed_hosts()
             .enforce_origin_validation(),
     );
-
-    let answer = service.handle(request);
-    let work = async {
-        while let Some(Call { request, reply }) = inbox.recv().await {
-            let _ = reply.send(tools::call(&agent, request).await);
-        }
-        std::future::pending().await
-    };
-    tokio::select! {
-        response = answer => response.map(Body::new),
-        () = work => unreachable!("pending never resolves"),
-    }
+    service.handle(request).await.map(Body::new)
 }
 
-struct Forwarder {
-    calls: mpsc::Sender<Call>,
+/// `rmcp` runs tools on tasks of its own, so each call re-enters Laravel's request context.
+#[derive(Clone)]
+struct Server {
+    agent: Arc<Agent>,
+    context: Context,
 }
 
-impl ServerHandler for Forwarder {
+impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("everyday", env!("CARGO_PKG_VERSION")).with_title("Everyday"))
@@ -98,9 +84,7 @@ impl ServerHandler for Forwarder {
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let (reply, outcome) = oneshot::channel();
-        let gone = || ErrorData::internal_error("The request was closed.", None);
-        self.calls.send(Call { request, reply }).await.map_err(|_| gone())?;
-        outcome.await.map_err(|_| gone())?.map(Into::into)
+        let call = tools::call(&self.agent, request);
+        self.context.clone().scope(call).await.map(Into::into)
     }
 }

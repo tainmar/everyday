@@ -8,7 +8,6 @@ public struct APIError: Error, LocalizedError, Sendable {
     public let message: String
     public var errorDescription: String? { message }
 
-    public var isConflict: Bool { status == 409 }
     public var isUnauthorized: Bool { status == 401 }
 }
 
@@ -25,7 +24,6 @@ public struct PhotoPage: Codable, Sendable {
 
 public struct Inbox: Codable, Sendable {
     public let data: [Photo]
-    public let remaining: Int
 }
 
 /// Thin async client for the Everyday API (`/api/v1`).
@@ -91,21 +89,14 @@ public final class APIClient: @unchecked Sendable {
 
     // MARK: Photos
 
-    public func photos(in track: UUID, cursor: String? = nil, changedSince: Date? = nil, limit: Int = 500) async throws -> PhotoPage {
-        var query = [URLQueryItem(name: "limit", value: String(limit))]
-        if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
-        if let changedSince {
-            query.append(URLQueryItem(name: "changed_since", value: Self.isoFormatter.string(from: changedSince)))
-        }
-        return try await send("GET", "tracks/\(track.uuidString.lowercased())/photos", query: query)
-    }
-
     /// Every photo of a track, following pagination.
-    public func allPhotos(in track: UUID, changedSince: Date? = nil) async throws -> [Photo] {
+    public func allPhotos(in track: UUID) async throws -> [Photo] {
         var all: [Photo] = []
         var cursor: String?
         repeat {
-            let page = try await photos(in: track, cursor: cursor, changedSince: changedSince)
+            var query = [URLQueryItem(name: "limit", value: "500")]
+            if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+            let page: PhotoPage = try await send("GET", "tracks/\(track.uuidString.lowercased())/photos", query: query)
             all += page.data
             cursor = page.nextCursor
         } while cursor != nil
@@ -193,17 +184,9 @@ public final class APIClient: @unchecked Sendable {
         try await sendEmpty("DELETE", "tracks/\(track.uuidString.lowercased())/members/\(membership)")
     }
 
-    public func invites(for track: UUID) async throws -> [Invite] {
-        try await send("GET", "tracks/\(track.uuidString.lowercased())/invites")
-    }
-
     public func createInvite(for track: UUID, expiresInDays: Int = 7, maxUses: Int? = nil) async throws -> Invite {
         struct Body: Encodable { let expiresInDays: Int; let maxUses: Int? }
         return try await send("POST", "tracks/\(track.uuidString.lowercased())/invites", body: Body(expiresInDays: expiresInDays, maxUses: maxUses))
-    }
-
-    public func revokeInvite(_ invite: Int, for track: UUID) async throws {
-        try await sendEmpty("DELETE", "tracks/\(track.uuidString.lowercased())/invites/\(invite)")
     }
 
     public func invitePreview(_ code: InviteCode) async throws -> InvitePreview {
@@ -244,31 +227,26 @@ public final class APIClient: @unchecked Sendable {
         return formatter
     }()
 
-    nonisolated(unsafe) public static let decoder: JSONDecoder = {
+    public static let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         decoder.dateDecodingStrategy = .custom { decoder in
             let raw = try decoder.singleValueContainer().decode(String.self)
-            let plain = ISO8601DateFormatter()
-            if let date = isoFormatter.date(from: raw) ?? plain.date(from: raw) { return date }
+            if let date = isoFormatter.date(from: raw) ?? ISO8601DateFormatter().date(from: raw) { return date }
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Bad date \(raw)"))
         }
         return decoder
     }()
 
-    nonisolated(unsafe) public static let encoder: JSONEncoder = {
+    public static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
-        encoder.dateEncodingStrategy = .custom { date, encoder in
-            var container = encoder.singleValueContainer()
-            try container.encode(isoFormatter.string(from: date))
-        }
         return encoder
     }()
 
-    func send<T: Decodable>(_ method: String, _ path: String, query: [URLQueryItem] = [], json: [String: String?]) async throws -> T {
+    func send<T: Decodable>(_ method: String, _ path: String, json: [String: String?]) async throws -> T {
         let body = try JSONSerialization.data(withJSONObject: json.mapValues { $0 ?? NSNull() as Any })
-        return try await perform(request(method, path, query: query, body: body, contentType: "application/json"))
+        return try await perform(request(method, path, query: [], body: body, contentType: "application/json"))
     }
 
     func send<T: Decodable>(_ method: String, _ path: String, query: [URLQueryItem] = []) async throws -> T {

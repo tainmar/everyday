@@ -8,6 +8,7 @@ protocol PhotoStore: Sendable {
     /// never the day: several photos can share a day.
     func save(_ jpeg: Data, photo: UUID, track: Track, day: Day, capturedAt: Date) async throws -> String
     func load(_ reference: String) async throws -> Data
+    /// Succeeds if the image is already gone. Throws `CancellationError` if the person says no.
     func delete(_ reference: String) async throws
 }
 
@@ -28,12 +29,12 @@ enum PhotoStoreError: LocalizedError {
     }
 }
 
-enum PhotoStores {
-    static func store(for kind: StorageKind, api: APIClient) -> PhotoStore {
-        switch kind {
+extension StorageKind {
+    var store: PhotoStore {
+        switch self {
         case .photos: PhotosLibraryStore()
-        case .icloud: ICloudStore(containerID: Config.cloudKitContainer)
-        case .googleDrive: GoogleDriveStore(auth: GoogleAuth.shared)
+        case .icloud: ICloudStore()
+        case .googleDrive: GoogleDriveStore()
         case .everydayCloud: EverydayCloudStore()
         }
     }
@@ -47,8 +48,11 @@ struct EverydayCloudStore: PhotoStore {
     func load(_ reference: String) async throws -> Data {
         guard let url = URL(string: reference) else { throw PhotoStoreError.notFound }
         let (data, response) = try await URLSession.shared.data(from: url)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw PhotoStoreError.notFound }
-        return data
+        switch (response as? HTTPURLResponse)?.statusCode {
+        case 200: return data
+        case 404: throw PhotoStoreError.notFound
+        default: throw PhotoStoreError.unreachable("Everyday Cloud") // Most often an expired link.
+        }
     }
 
     func delete(_ reference: String) async throws {}

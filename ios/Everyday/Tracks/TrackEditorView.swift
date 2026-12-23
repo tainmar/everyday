@@ -6,8 +6,18 @@ struct TrackEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @State var track: Track
     @State private var confirmDelete = false
+    @State private var isSaving = false
+    @State private var latest: UIImage?
 
-    private var isNew: Bool { !model.tracks.contains(where: { $0.id == track.id }) }
+    private var saved: Track? { model.tracks.first { $0.id == track.id } }
+    private var isNew: Bool { saved == nil }
+
+    /// Only the server's copies can follow a track to another storage, and photos kept on the phone's
+    /// side have none. Sharing uploads them first.
+    private var isStorageFixed: Bool {
+        guard let saved else { return false }
+        return saved.isShared || (saved.storage != .everydayCloud && model.photos[saved.id]?.isEmpty == false)
+    }
 
     var body: some View {
         NavigationStack {
@@ -32,14 +42,6 @@ struct TrackEditorView: View {
                         }
                     }
 
-                    Section {
-                        GuidesEditor(guides: $track.guides, sample: nil)
-                        Toggle("Show guides on camera", isOn: $track.guides.visible)
-                    } header: {
-                        Text("Alignment guides")
-                    } footer: {
-                        Text("Drag the eye and mouth lines. Every photo is aligned to them at playback, including imports.")
-                    }
                 }
 
                 Section("Reminder") {
@@ -49,15 +51,16 @@ struct TrackEditorView: View {
                         Text("Random time").tag(ReminderMode.random)
                     }
                     .pickerStyle(.segmented)
+                    .onChange(of: track.reminder.mode) { track.reminder.fillInTimes() }
 
                     switch track.reminder.mode {
                     case .off:
                         EmptyView()
                     case .fixed:
-                        TimeField(title: "At", value: $track.reminder.at, fallback: "09:00")
+                        TimeField(title: "At", value: $track.reminder.at)
                     case .random:
-                        TimeField(title: "Between", value: $track.reminder.from, fallback: "09:00")
-                        TimeField(title: "And", value: $track.reminder.until, fallback: "20:00")
+                        TimeField(title: "Between", value: $track.reminder.from)
+                        TimeField(title: "And", value: $track.reminder.until)
                     }
 
                     if track.reminder.mode != .off {
@@ -74,21 +77,28 @@ struct TrackEditorView: View {
                 }
 
                 if track.isOwner {
-
                     Section {
-                        Picker("Store photos in", selection: $track.storage) {
-                            Text("Apple Photos").tag(StorageKind.photos)
+                        Picker("Keep photos in", selection: $track.storage) {
                             Text("iCloud").tag(StorageKind.icloud)
+                            Text("Apple Photos").tag(StorageKind.photos)
                             if Config.googleClientID != nil || track.storage == .googleDrive {
                                 Text("Google Drive").tag(StorageKind.googleDrive)
                             }
                             Text("Everyday Cloud").tag(StorageKind.everydayCloud)
                         }
-                        .disabled(track.isShared)
-                    } header: {
-                        Text("Storage")
+                        .disabled(isStorageFixed)
                     } footer: {
-                        Text(track.isShared ? "Shared tracks stay on Everyday Cloud." : storageFooter)
+                        Text(storageFooter)
+                    }
+                }
+
+                if !isNew && track.isOwner {
+                    Section {
+                        GuidesEditor(guides: $track.guides, sample: latest)
+                    } header: {
+                        Text("Line up faces")
+                    } footer: {
+                        Text("Drag the lines to where the eyes and mouth usually are. Every photo is lined up with them in the video.")
                     }
                 }
 
@@ -103,13 +113,17 @@ struct TrackEditorView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
+                        isSaving = true
                         Task {
-                            await model.save(track)
-                            dismiss()
+                            if await model.save(track) { dismiss() }
+                            isSaving = false
                         }
                     }
-                    .disabled(track.isOwner && track.name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(isSaving || (track.isOwner && track.name.trimmingCharacters(in: .whitespaces).isEmpty))
                 }
+            }
+            .task {
+                if let last = model.photos[track.id]?.last { latest = await model.frame(for: last, in: track) }
             }
             .confirmationDialog("Delete \(track.name)?", isPresented: $confirmDelete) {
                 Button("Delete track", role: .destructive) {
@@ -127,23 +141,24 @@ struct TrackEditorView: View {
     }
 
     private var storageFooter: String {
-        switch track.storage {
-        case .photos: "An \"Everyday · \(track.name.isEmpty ? "…" : track.name)\" album in your library. Only this device can find them again by ID."
-        case .icloud: "Your private iCloud database. Uses your iCloud storage, syncs across your devices."
-        case .googleDrive: "An Everyday folder in your Drive. Everyday can only see files it created."
-        case .everydayCloud: "Stored on Everyday's servers. Needed if agents upload photos you want visible everywhere immediately."
+        if track.isShared { return "Shared tracks stay on Everyday's servers." }
+        let place = switch track.storage {
+        case .icloud: "In your private iCloud. They follow you to a new iPhone."
+        case .photos: "In an album in Photos. Everyday can't find them again on a new iPhone."
+        case .googleDrive: "In an Everyday folder in your Drive."
+        case .everydayCloud: "On Everyday's servers. Needed to share with family."
         }
+        return isStorageFixed ? "\(place) This can't change once the track has photos, unless you share it." : place
     }
 }
 
 private struct TimeField: View {
     let title: String
     @Binding var value: String?
-    let fallback: String
 
     var body: some View {
         DatePicker(title, selection: Binding(
-            get: { Self.date(from: value ?? fallback) },
+            get: { Self.date(from: value ?? "") },
             set: { value = Self.string(from: $0) }
         ), displayedComponents: .hourAndMinute)
     }

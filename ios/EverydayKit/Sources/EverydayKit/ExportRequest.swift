@@ -22,7 +22,7 @@ public struct ExportRequest: Decodable, Identifiable, Equatable, Sendable {
 }
 
 public extension APIClient {
-    /// Requests that need this phone: to approve, or approved with photos left to send.
+    /// Requests for photos only a phone has: to approve, being sent, or sent and not yet erased.
     func exportRequests() async throws -> [ExportRequest] {
         try await send("GET", "exports")
     }

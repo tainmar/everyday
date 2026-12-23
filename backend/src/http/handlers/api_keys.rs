@@ -1,5 +1,6 @@
 use laravel::config::Section;
 use laravel::http::{Created, NoContent};
+use laravel::model::update;
 use laravel::prelude::*;
 use serde::Serialize;
 
@@ -57,13 +58,18 @@ pub async fn store(
 
 pub async fn destroy(
     Authenticated(user): Authenticated<User>,
-    access_token: AccessToken,
+    mut access_token: AccessToken,
 ) -> laravel::Result<NoContent> {
     laravel::abort_if(
         access_token.user_id != user.id || access_token.kind != TokenKind::ApiKey,
         404,
     )?;
 
+    // Erasing can take a while or fail; the key must stop working right now either way...
+    update!(access_token {
+        token_hash: AccessToken::hash(&laravel::str::random(40))
+    })
+    .await?;
     exports::erase_all_of(&access_token).await?;
     access_token.delete().await?;
 

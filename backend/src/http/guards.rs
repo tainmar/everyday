@@ -43,16 +43,12 @@ impl RequestGuard for ApiKeys {
 }
 
 pub fn current_token_kind() -> Option<TokenKind> {
-    match context::get_hidden::<String>("token_kind")?.as_str() {
-        "device" => Some(TokenKind::Device),
-        "api_key" => Some(TokenKind::ApiKey),
-        _ => None,
-    }
+    context::get_hidden("token_kind")
 }
 
 /// The access token row the current request authenticated with.
 pub fn current_token_id() -> Option<u64> {
-    context::get_hidden::<String>("token_id")?.parse().ok()
+    context::get_hidden("token_id")
 }
 
 async fn authenticate(request: &Request, allowed: &[TokenKind]) -> laravel::Result<Option<User>> {
@@ -66,14 +62,8 @@ async fn authenticate(request: &Request, allowed: &[TokenKind]) -> laravel::Resu
         return Ok(None);
     }
 
-    context::add_hidden("token_id", token.id.to_string());
-    context::add_hidden(
-        "token_kind",
-        match token.kind {
-            TokenKind::Device => "device",
-            TokenKind::ApiKey => "api_key",
-        },
-    );
+    context::add_hidden("token_id", token.id);
+    context::add_hidden("token_kind", token.kind);
 
     // One write per token per minute is plenty to show "last used" without a write on every request...
     let is_stale = token.last_used_at.is_none_or(|used| used.plus(1.minutes()).is_past());

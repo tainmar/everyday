@@ -23,8 +23,7 @@ struct SignInView: View {
                       let tokenData = credential.identityToken,
                       let token = String(data: tokenData, encoding: .utf8)
                 else { return }
-                let name = credential.fullName.map { PersonNameComponentsFormatter().string(from: $0) }
-                Task { await model.signIn(identityToken: token, name: name) }
+                Task { await model.signIn(identityToken: token, name: credential.fullName?.formatted()) }
             }
             .signInWithAppleButtonStyle(.black)
             .frame(height: 52)

@@ -42,7 +42,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
     for track in tracks {
         let deleted_at = track.deleted_at.expect("filtered on deleted_at");
         deleted_tracks.push(DeletedTrack {
-            photos_count: track.photos().filter(Photo::deleted_at.is_null()).count().await?,
+            photos_count: track.live_photos.count(),
             id: track.id,
             name: track.name,
             subject: track.subject,
@@ -82,6 +82,7 @@ async fn deleted_tracks(user: &User) -> laravel::Result<Vec<Track>> {
     user.tracks()
         .filter(Track::deleted_at.is_not_null() & Track::files_purged_at.is_null())
         .latest(Track::deleted_at)
+        .with_count(Track::live_photos)
         .get()
         .await
 }

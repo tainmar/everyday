@@ -2,12 +2,13 @@ import Foundation
 
 /// An invite code as people read, type and link it: `ABCD-EFGH`. Accepts the bare code (any case,
 /// with or without the dash) or a link to it, `https://<host>/join/ABCD-EFGH` or `everyday://join/ABCD-EFGH`.
-public struct InviteCode: Equatable, Hashable, Sendable, CustomStringConvertible {
+public struct InviteCode: Equatable, Identifiable, Sendable, CustomStringConvertible {
     /// No 0/O, 1/I/L or U, matching the server.
     static let alphabet = Set("ABCDEFGHJKMNPQRSTVWXYZ23456789")
 
     /// The 8 code characters, no dash.
     public let raw: String
+    public var id: String { raw }
 
     public init?(_ text: String) {
         let candidate: String

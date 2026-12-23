@@ -3,7 +3,7 @@ use laravel::model::update;
 use laravel::prelude::*;
 use laravel::validation::Sometimes;
 
-use crate::http::handlers::photos::{PhotoResource, delete_blob, ensure_live, resource};
+use crate::http::handlers::photos::{PhotoResource, delete_blob, ensure_live, ensure_not_erased, resource};
 use crate::http::handlers::tracks::authorize_owner;
 use crate::models::{Photo, Track, User};
 
@@ -40,12 +40,15 @@ pub async fn update(
         .photo
         .store_as(track.blob_directory(), format!("{}.{extension}", photo.id))
         .await?;
-    update!(photo {
-        blob_path: Some(path),
+    // By query: unlike the model's own update, it doesn't fail when the photo is gone...
+    update!(Photo::query().filter(Photo::id.eq(photo.id)) {
+        blob_path: Some(path.clone()),
         content_type: input.photo.content_type().map(str::to_owned),
         byte_size: Some(input.photo.size() as i64),
     })
     .await?;
+    ensure_not_erased(photo.id, &path).await?;
+    photo.refresh().await?;
 
     Ok(Json(resource(photo).await?))
 }

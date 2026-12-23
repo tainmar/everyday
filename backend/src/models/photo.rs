@@ -80,8 +80,9 @@ pub struct Photo {
 }
 
 impl Photo {
-    pub fn has_blob(&self) -> bool {
-        self.blob_path.is_some()
+    /// Eyes found well enough to hold the frame steady.
+    pub fn has_usable_face(&self) -> bool {
+        self.alignment.as_ref().is_some_and(Alignment::is_plausible)
     }
 }
 

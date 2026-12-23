@@ -29,7 +29,6 @@
 		<!-- Debug builds talk to a local server over http; everything else is https -->
 		<key>NSAllowsLocalNetworking</key><true/>
 	</dict>
-	<key>CloudKitContainer</key><string>iCloud.land.procrastination.everyday</string>
 	<key>GoogleClientID</key><string></string>
 	<key>CFBundleURLTypes</key>
 	<array>

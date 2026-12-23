@@ -9,6 +9,7 @@ file works too). Needs ffmpeg and Pillow (`pip install pillow`); HEIC originals 
 """
 
 import argparse
+import http.client
 import io
 import json
 import math
@@ -16,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -41,7 +43,7 @@ def main():
     if not shutil.which("ffmpeg"):
         sys.exit("ffmpeg is missing. Install it, then run this again.")
 
-    manifest = json.loads(read(options.manifest))
+    manifest = read_manifest(options.manifest)
     frames = manifest["frames"]
     if not frames:
         sys.exit("This export has no pictures.")
@@ -94,7 +96,10 @@ def write_video(manifest, options):
     command += ["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}", "-r", str(options.fps), "-i", "-"]
     if options.music:
         command += ["-stream_loop", "-1", "-i", options.music, "-map", "0:v", "-map", "1:a", "-c:a", "aac", "-shortest"]
-    command += ["-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart", options.output]
+    # Finished under another name, so a run that stops halfway never leaves half a video.
+    folder, name = os.path.split(options.output)
+    unfinished = os.path.join(folder, f"unfinished-{name}")
+    command += ["-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart", unfinished]
     ffmpeg = subprocess.Popen(command, stdin=subprocess.PIPE)
 
     written, skipped = 0, []
@@ -110,6 +115,8 @@ def write_video(manifest, options):
         pass
     if ffmpeg.wait() != 0:
         sys.exit("ffmpeg could not write the video (see its message above).")
+    if written:
+        os.replace(unfinished, options.output)
     return written, skipped
 
 
@@ -117,6 +124,7 @@ def in_order(manifest, options):
     """Downloads and draws several pictures at once, but yields them in playback order."""
     workers = min(8, (os.cpu_count() or 2) * 2)
     remaining = iter(manifest["frames"])
+    links = Links(options.manifest)
     with ThreadPoolExecutor(workers) as pool:
         window = deque()
         while True:
@@ -124,7 +132,7 @@ def in_order(manifest, options):
                 frame = next(remaining, None)
                 if frame is None:
                     break
-                window.append((frame, pool.submit(draw, frame, manifest["track"], options)))
+                window.append((frame, pool.submit(draw, frame, manifest["track"], options, links)))
             if not window:
                 return
             frame, job = window.popleft()
@@ -134,8 +142,8 @@ def in_order(manifest, options):
             yield frame, error or job.result()
 
 
-def draw(frame, track, options):
-    picture = Image.open(io.BytesIO(read(frame["url"])))
+def draw(frame, track, options, links):
+    picture = Image.open(io.BytesIO(links.read(frame["url"])))
     picture = ImageOps.exif_transpose(picture).convert("RGB")
     a, b, tx, ty = placement(frame.get("alignment"), track, picture.size, options)
 
@@ -193,6 +201,38 @@ def caption(canvas, day):
     )
 
 
+class Links:
+    """The pictures' links last an hour; a long video asks the manifest for fresh ones."""
+
+    def __init__(self, manifest):
+        self.manifest = manifest
+        self.fresh = {}
+        self.lock = threading.Lock()
+
+    def read(self, url):
+        picture = url.split("?")[0]
+        tried = self.fresh.get(picture, url)
+        try:
+            return read(tried)
+        except urllib.error.HTTPError as error:
+            if error.code != 403:
+                raise
+        with self.lock:
+            if self.fresh.get(picture, url) == tried:
+                frames = read_manifest(self.manifest)["frames"]
+                self.fresh = {frame["url"].split("?")[0]: frame["url"] for frame in frames}
+        return read(self.fresh.get(picture, url))
+
+
+def read_manifest(source):
+    try:
+        return json.loads(read(source))
+    except urllib.error.HTTPError as error:
+        if error.code in (403, 410):
+            raise SystemExit("This export is over. Ask Everyday for a new one.") from None
+        raise
+
+
 def read(source):
     if not source.startswith(("https://", "http://")):
         with open(source, "rb") as file:
@@ -202,11 +242,9 @@ def read(source):
             with urllib.request.urlopen(source, timeout=60) as response:
                 return response.read()
         except urllib.error.HTTPError as error:
-            if error.code in (403, 410):
-                raise SystemExit("This link no longer works. Run this again; if it still fails, the export is over: ask for a new one.") from None
             if attempt == 3 or (error.code < 500 and error.code != 429):
                 raise
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError):
             if attempt == 3:
                 raise
         time.sleep(2**attempt)

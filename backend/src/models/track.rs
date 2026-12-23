@@ -1,9 +1,10 @@
 use laravel::auth::policy;
-use laravel::db;
+use laravel::db::{self, Builder};
 use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
+use laravel::time::civil::Date;
 use serde::{Deserialize, Serialize};
 
 use crate::models::{Photo, TrackInvite, TrackMember, User};
@@ -121,6 +122,9 @@ pub struct Track {
     pub user: BelongsTo<User>,
     #[has_many]
     pub photos: HasMany<Photo>,
+    /// Without Recently Deleted.
+    #[has_many(filter = Photo::deleted_at.is_null())]
+    pub live_photos: HasMany<Photo>,
     #[has_many]
     pub members: HasMany<TrackMember>,
     #[has_many]
@@ -130,6 +134,16 @@ pub struct Track {
 impl Track {
     pub fn blob_directory(&self) -> String {
         format!("users/{}/tracks/{}", self.user_id, self.id)
+    }
+
+    /// The order of the player: a day can hold any number of photos, so (day, moment, id).
+    pub fn playback(&self, from: Option<Date>, to: Option<Date>) -> Builder<Photo> {
+        self.live_photos()
+            .filter(from.map(|day| Photo::taken_on.ge(day)))
+            .filter(to.map(|day| Photo::taken_on.le(day)))
+            .order_by(Photo::taken_on)
+            .order_by(Photo::captured_at)
+            .order_by(Photo::id)
     }
 
     /// Their own tracks and the ones they joined, oldest first, without Recently Deleted.

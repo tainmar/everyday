@@ -44,29 +44,6 @@ pub async fn trash_photo(photo: &mut Photo) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Only while the images still exist.
-pub fn restorable_track(track: &Track) -> bool {
-    track.files_purged_at.is_none()
-}
-
-pub fn restorable_photo(photo: &Photo) -> bool {
-    photo.files_purged_at.is_none()
-}
-
-pub async fn restore_track(track: &mut Track) -> laravel::Result<()> {
-    update!(track {
-        deleted_at: None::<Timestamp>
-    })
-    .await
-}
-
-pub async fn restore_photo(photo: &mut Photo) -> laravel::Result<()> {
-    update!(photo {
-        deleted_at: None::<Timestamp>
-    })
-    .await
-}
-
 /// Soft-deletes the track if it isn't already, then erases every image stored for it. Images
 /// first, then the marks: a failure leaves the track to retry, never a mark over a live image.
 pub async fn purge_track(mut track: Track) -> laravel::Result<()> {

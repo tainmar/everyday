@@ -4,7 +4,6 @@ import SwiftUI
 /// Vertical center line plus two horizontal lines (eyes, mouth), drawn as fractions of the frame.
 struct GuidesOverlay: View {
     var guides: Guides
-    var color: Color = .white
 
     var body: some View {
         GeometryReader { proxy in
@@ -17,16 +16,16 @@ struct GuidesOverlay: View {
                     path.addLine(to: CGPoint(x: size.width, y: y * size.height))
                 }
             }
-            .stroke(color.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [6, 4]))
+            .stroke(Color.white.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [6, 4]))
             .shadow(color: .black.opacity(0.5), radius: 1)
 
             Label("eyes", systemImage: "eye")
                 .labelStyle(.iconOnly)
-                .foregroundStyle(color.opacity(0.8))
+                .foregroundStyle(Color.white.opacity(0.8))
                 .position(x: 16, y: guides.eyesY * size.height - 10)
             Label("mouth", systemImage: "mouth")
                 .labelStyle(.iconOnly)
-                .foregroundStyle(color.opacity(0.8))
+                .foregroundStyle(Color.white.opacity(0.8))
                 .position(x: 16, y: guides.mouthY * size.height - 10)
         }
         .allowsHitTesting(false)
@@ -36,6 +35,7 @@ struct GuidesOverlay: View {
 /// Drag the eye and mouth lines (and the center line) directly on a sample frame.
 struct GuidesEditor: View {
     @Binding var guides: Guides
+    /// The latest photo, to place the lines on a real face.
     var sample: UIImage?
 
     var body: some View {
