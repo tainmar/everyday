@@ -248,6 +248,11 @@ public struct Photo: Codable, Identifiable, Equatable, Sendable {
 public struct RecentlyDeleted: Decodable, Sendable {
     public var tracks: [DeletedTrack]
     public var photos: [DeletedPhoto]
+
+    public init(tracks: [DeletedTrack] = [], photos: [DeletedPhoto] = []) {
+        self.tracks = tracks
+        self.photos = photos
+    }
 }
 
 public struct DeletedTrack: Decodable, Identifiable, Equatable, Sendable {

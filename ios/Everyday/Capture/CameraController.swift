@@ -1,4 +1,5 @@
 import AVFoundation
+import SwiftUI
 import UIKit
 
 final class CameraController: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
