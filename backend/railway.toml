@@ -1,0 +1,14 @@
+# Railway: set the service's root directory to /backend.
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+preDeployCommand = ["/app/everyday migrate --force"]
+healthcheckPath = "/up"
+healthcheckTimeout = 60
+restartPolicyType = "ON_FAILURE"
+# The old container keeps serving while the new one starts, then gets 30 s to finish in-flight
+# uploads and pushes (the server itself gives up at SERVER_SHUTDOWN_TIMEOUT=25)...
+overlapSeconds = 20
+drainingSeconds = 30

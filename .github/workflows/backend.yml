@@ -1,0 +1,84 @@
+name: Backend
+
+on:
+    push:
+        branches: [main]
+        paths: ['backend/**', '.github/workflows/backend.yml']
+    pull_request:
+        paths: ['backend/**', '.github/workflows/backend.yml']
+
+permissions:
+    contents: read
+
+defaults:
+    run:
+        working-directory: backend
+
+jobs:
+    rust:
+        runs-on: ubuntu-latest
+        services:
+            postgres:
+                image: postgres:18-alpine
+                env:
+                    POSTGRES_PASSWORD: password
+                    POSTGRES_DB: everyday
+                ports:
+                    - 5432:5432
+                options: >-
+                    --health-cmd "pg_isready -U postgres"
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 10
+        env:
+            CARGO_TERM_COLOR: always
+            CARGO_INCREMENTAL: 0
+            DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/everyday
+        steps:
+            - uses: actions/checkout@v7
+            # Same toolchain as the Dockerfile, so a new clippy lint can't break CI unannounced...
+            - uses: dtolnay/rust-toolchain@master
+              with:
+                  toolchain: "1.100"
+                  components: rustfmt, clippy
+            - run: cargo fmt --check
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: backend
+                  cache-on-failure: true
+            - run: cargo clippy --all-targets -- -D warnings
+            - run: cargo test
+
+    # The script agents run to turn an export into a video, on pictures with known eye positions.
+    video:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+            - run: pip install pillow
+            - run: python3 tests/make_video_test.py
+
+    # Known-vulnerable crates (RustSec advisory database) anywhere in the lockfile.
+    audit:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: taiki-e/install-action@v2
+              with:
+                  tool: cargo-audit
+            - run: cargo audit
+
+    # The image Railway deploys, built exactly as Railway builds it.
+    docker:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - run: docker build --tag everyday-api .
+            - name: The image starts, refuses an unsafe production config, and runs as non-root
+              run: |
+                  test "$(docker run --rm --entrypoint id everyday-api -u)" = "10001"
+                  if docker run --rm everyday-api /app/everyday route:list > out.txt 2>&1; then
+                      cat out.txt; echo "expected the production boot check to refuse"; exit 1
+                  fi
+                  cat out.txt
+                  grep -q "Refusing to start in production" out.txt
